@@ -268,12 +268,20 @@ export default function MutualFundsPage() {
             NAVs are end-of-day values, not live market quotes.
           </p>
         </div>
-        <Link
-          href="/portfolio"
-          className="rounded-md border px-3 py-2 text-xs font-medium hover:bg-accent"
-        >
-          Add a fund to portfolio
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link
+            href="/mutual-funds/screener"
+            className="rounded-md border px-3 py-2 text-xs font-medium hover:bg-accent"
+          >
+            Open fund screener
+          </Link>
+          <Link
+            href="/portfolio"
+            className="rounded-md border px-3 py-2 text-xs font-medium hover:bg-accent"
+          >
+            Add a fund to portfolio
+          </Link>
+        </div>
       </header>
 
       <section className="rounded-lg border bg-card p-4">
@@ -326,9 +334,12 @@ export default function MutualFundsPage() {
                     className="flex items-center gap-3 p-3"
                   >
                     <div className="min-w-0 flex-1">
-                      <p className="truncate text-sm font-medium">
+                      <Link
+                        href={`/mutual-funds/${fund.schemeCode}`}
+                        className="truncate text-sm font-medium hover:text-primary"
+                      >
                         {fund.schemeName}
-                      </p>
+                      </Link>
                       <p className="text-xs text-muted-foreground">
                         Scheme {fund.schemeCode}
                       </p>
@@ -359,6 +370,37 @@ export default function MutualFundsPage() {
           </div>
         )}
       </section>
+
+      {selectedFunds.length > 0 && (
+        <section className="rounded-lg border bg-card p-4">
+          <div className="mb-3 flex items-center justify-between gap-3">
+            <h2 className="font-semibold">Selected funds</h2>
+            <button
+              type="button"
+              onClick={() => setSelectedFunds([])}
+              className="text-xs text-muted-foreground hover:text-foreground"
+            >
+              Clear selection
+            </button>
+          </div>
+          <ul className="flex flex-wrap gap-2">
+            {selectedFunds.map((fund, index) => (
+              <li key={fund.schemeCode}>
+                <button
+                  type="button"
+                  onClick={() => toggleFund(fund)}
+                  aria-label={`Remove ${fund.schemeName} from comparison`}
+                  className="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs hover:bg-accent"
+                >
+                  <span className="h-2 w-2 rounded-full" style={{ backgroundColor: LINE_COLORS[index] }} />
+                  {fund.schemeName}
+                  <X className="h-3 w-3" />
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <section className="space-y-4 rounded-lg border bg-card p-4">
         <div className="flex flex-wrap items-center gap-3">

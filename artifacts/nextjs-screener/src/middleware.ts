@@ -1,21 +1,21 @@
 import { NextResponse } from "next/server";
 import NextAuth from "next-auth";
 import authConfig from "@/auth.config";
-import { checkRateLimit } from "@/lib/rate-limit";
+import { checkRateLimit, isSessionRevoked } from "@/lib/rate-limit";
 
 const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 
 function getClientIp(request: Request): string {
   const headers = request.headers;
-  return (
-    headers.get("x-nf-client-connection-ip") ??
-    headers.get("cf-connecting-ip") ??
-    headers.get("x-real-ip") ??
-    (process.env.TRUST_PROXY === "true"
-      ? headers.get("x-forwarded-for")?.split(",")[0]?.trim()
-      : undefined) ??
-    "unknown"
-  );
+  if (process.env.VERCEL === "1") {
+    const vercelForwardedFor = headers.get("x-vercel-forwarded-for")?.split(",")[0]?.trim();
+    if (vercelForwardedFor) return vercelForwardedFor;
+  }
+  if (process.env.TRUST_PROXY === "true") {
+    const forwardedFor = headers.get("x-forwarded-for")?.split(",")[0]?.trim();
+    if (forwardedFor) return forwardedFor;
+  }
+  return "unknown";
 }
 
 const { auth } = NextAuth(authConfig);
@@ -52,6 +52,32 @@ export default auth(async (request) => {
       const contentLength = Number(request.headers.get("content-length"));
       if (Number.isFinite(contentLength) && contentLength > MAX_REQUEST_BODY_BYTES) {
         return NextResponse.json({ error: "Request body is too large" }, { status: 413 });
+      }
+    }
+
+    if (isPublicAccountRoute && ["POST", "PUT", "PATCH", "DELETE"].includes(request.method)) {
+      const origin = request.headers.get("origin");
+      if (origin && origin !== request.nextUrl.origin) {
+        return NextResponse.json({ error: "Cross-origin request refused" }, { status: 403 });
+      }
+      if (request.headers.get("sec-fetch-site") === "cross-site") {
+        return NextResponse.json({ error: "Cross-origin request refused" }, { status: 403 });
+      }
+      if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
+        return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
+      }
+    }
+
+    if (!isAuthRoute && request.auth?.user?.id) {
+      const issuedAt = (request.auth as typeof request.auth & { issuedAt?: number }).issuedAt;
+      if (typeof issuedAt === "number") {
+        const revoked = await isSessionRevoked(String(request.auth.user.id), issuedAt);
+        if (revoked) {
+          if (isApi) {
+            return NextResponse.json({ error: "Session revoked" }, { status: 401 });
+          }
+          return NextResponse.redirect(new URL("/login", request.nextUrl.origin));
+        }
       }
     }
 

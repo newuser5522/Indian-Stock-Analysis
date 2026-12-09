@@ -28,6 +28,7 @@ import {
   removeWatchlistItem,
   type WatchlistItem,
 } from "@/lib/watchlist-api";
+import { csvRecords } from "@/lib/csv";
 
 export default function WatchlistPage() {
   const [searchQuery, setSearchQuery] = useState("");
@@ -35,7 +36,29 @@ export default function WatchlistPage() {
     { symbol: string; shortname: string; exchDisp: string }[]
   >([]);
   const [isSearching, setIsSearching] = useState(false);
+  const [isImportingCsv, setIsImportingCsv] = useState(false);
   const queryClient = useQueryClient();
+
+  async function importWatchlistCsv(file: File) {
+    setIsImportingCsv(true);
+    try {
+      const records = csvRecords(await file.text());
+      const symbols = records.map((row) => row.symbol ?? row.ticker ?? "");
+      const response = await fetch(apiUrl("/watchlist/import"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ symbols }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Could not import watchlist CSV");
+      queryClient.invalidateQueries({ queryKey: ["watchlist"] });
+      toast.success(`CSV imported: ${result.added} added, ${result.alreadyPresent} already present`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not import watchlist CSV");
+    } finally {
+      setIsImportingCsv(false);
+    }
+  }
 
   const {
     data: watchlist,
@@ -101,6 +124,25 @@ export default function WatchlistPage() {
         <p className="text-sm text-muted-foreground mt-0.5">
           Track your favourite stocks — added price vs current price
         </p>
+      </div>
+      <div className="flex flex-wrap items-center gap-3">
+        <label className="inline-flex cursor-pointer items-center">
+          <input
+            type="file"
+            accept=".csv,text/csv"
+            className="sr-only"
+            disabled={isImportingCsv}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void importWatchlistCsv(file);
+              event.currentTarget.value = "";
+            }}
+          />
+          <span className="inline-flex h-9 items-center rounded-md border px-3 text-sm hover:bg-accent">
+            {isImportingCsv ? "Importing CSV…" : "Import CSV"}
+          </span>
+        </label>
+        <span className="text-xs text-muted-foreground">CSV must contain a symbol or ticker column.</span>
       </div>
 
       {/* Summary bar */}

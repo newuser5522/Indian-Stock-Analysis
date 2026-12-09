@@ -40,16 +40,35 @@ function parseNumeric(value: number | string | undefined): number | null {
 
 export async function GET(req: NextRequest) {
   const sp = req.nextUrl.searchParams;
-  const fromDate = sp.get("from_date") ?? nseDate(30);
-  const toDate = sp.get("to_date") ?? nseDate();
+  const previousSession = sp.get("session") === "previous";
+  const fromDate = sp.get("from_date") ?? (previousSession ? nseDate(7) : nseDate(30));
+  const toDate = sp.get("to_date") ?? nseDate(1);
   const start = nseDateTimestamp(fromDate);
   const end = nseDateTimestamp(toDate);
   if (start == null || end == null || start > end) {
     return NextResponse.json({ error: "Dates must use DD-MM-YYYY or YYYY-MM-DD format" }, { status: 400 });
   }
-  const cacheKey = `market:bulk-deals:${fromDate}:${toDate}`;
+  const cacheKey = previousSession
+    ? "market:bulk-deals:previous-session"
+    : `market:bulk-deals:${fromDate}:${toDate}`;
   try {
-    const data = await cache.getOrSet(cacheKey, () => fetchBulkDeals(fromDate, toDate), 5 * 60 * 1000);
+    const data = await cache.getOrSet(
+      cacheKey,
+      async () => {
+        const deals = await fetchBulkDeals(fromDate, toDate);
+        if (!previousSession || deals.length === 0) return deals;
+        const datedDeals = deals.flatMap((deal) => {
+          const timestamp = nseDateTimestamp(deal.date);
+          return timestamp == null ? [] : [{ deal, timestamp }];
+        });
+        const latestSession = Math.max(...datedDeals.map(({ timestamp }) => timestamp));
+        if (!Number.isFinite(latestSession)) return [];
+        return datedDeals
+          .filter(({ timestamp }) => timestamp === latestSession)
+          .map(({ deal }) => deal);
+      },
+      previousSession ? 30 * 60 * 1000 : 5 * 60 * 1000,
+    );
     return NextResponse.json(data);
   } catch (error) {
     console.error("Bulk deal data is unavailable", error);
@@ -58,6 +77,11 @@ export async function GET(req: NextRequest) {
 }
 
 function nseDateTimestamp(value: string): number | null {
+  const namedMonth = /^(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{4})$/.exec(value.trim());
+  if (namedMonth) {
+    const timestamp = Date.parse(`${namedMonth[2]} ${namedMonth[1]}, ${namedMonth[3]} UTC`);
+    return Number.isFinite(timestamp) ? timestamp : null;
+  }
   const dayFirst = /^\d{2}-\d{2}-\d{4}$/.test(value);
   const match = dayFirst
     ? /^(\d{2})-(\d{2})-(\d{4})$/.exec(value)

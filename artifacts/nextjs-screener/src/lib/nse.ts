@@ -145,6 +145,63 @@ export async function fetchNseApi<T = unknown>(
   return fetchNseApiWithSession<T>(path, cookieStr, delayMs);
 }
 
+export async function fetchNseArchiveCsv(path: string): Promise<string> {
+  const url = new URL(path, "https://archives.nseindia.com/");
+  if (url.origin !== "https://archives.nseindia.com") {
+    throw new Error("NSE archive path must stay on archives.nseindia.com");
+  }
+  let fetchError: unknown;
+  try {
+    const response = await nseFetch(url, {
+      headers: { ...NSE_HEADERS, Accept: "text/csv,*/*" },
+    });
+    if (!response.ok) throw new NseApiHttpError(response.status, url.pathname);
+    return await response.text();
+  } catch (error) {
+    fetchError = error;
+  }
+
+  try {
+    const executable = process.platform === "win32" ? "curl.exe" : "curl";
+    const { stdout } = await execFileAsync(
+      executable,
+      [
+        "--http1.1",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--connect-timeout",
+        "5",
+        "--max-time",
+        "15",
+        "--user-agent",
+        NSE_HEADERS["User-Agent"],
+        "--header",
+        "Accept: text/csv,*/*",
+        "--output",
+        "-",
+        "--write-out",
+        `${CURL_STATUS_MARKER}%{http_code}`,
+        url.toString(),
+      ],
+      { encoding: "utf8", maxBuffer: 20 * 1024 * 1024, timeout: 17_000, windowsHide: true },
+    );
+    const statusMarker = stdout.lastIndexOf(CURL_STATUS_MARKER);
+    const status = statusMarker < 0
+      ? Number.NaN
+      : Number(stdout.slice(statusMarker + CURL_STATUS_MARKER.length));
+    if (!Number.isInteger(status) || status < 200 || status >= 300) {
+      throw new Error(`NSE archive request failed with HTTP ${status}`);
+    }
+    return stdout.slice(0, statusMarker);
+  } catch (curlError) {
+    throw new AggregateError(
+      [fetchError, curlError],
+      `Could not download NSE archive CSV ${url.pathname}`,
+    );
+  }
+}
+
 export interface NseIndexHistoryPoint {
   timestamp: number;
   close: number;
@@ -415,10 +472,18 @@ function getNseBulkDealRows(
 
 /** Today and N days ago as "DD-MM-YYYY" strings */
 export function nseDate(daysAgo = 0): string {
-  const d = new Date();
-  d.setDate(d.getDate() - daysAgo);
-  const dd = String(d.getDate()).padStart(2, "0");
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
-  const yyyy = d.getFullYear();
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const year = Number(parts.find((part) => part.type === "year")?.value);
+  const month = Number(parts.find((part) => part.type === "month")?.value);
+  const day = Number(parts.find((part) => part.type === "day")?.value);
+  const d = new Date(Date.UTC(year, month - 1, day - daysAgo));
+  const dd = String(d.getUTCDate()).padStart(2, "0");
+  const mm = String(d.getUTCMonth() + 1).padStart(2, "0");
+  const yyyy = d.getUTCFullYear();
   return `${dd}-${mm}-${yyyy}`;
 }

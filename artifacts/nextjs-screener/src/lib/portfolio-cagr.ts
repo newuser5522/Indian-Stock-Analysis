@@ -37,7 +37,7 @@ export function calculatePortfolioCagr(
   );
   const startTime = Math.min(...cashFlows.map((flow) => flow.time));
   const yearsToEnd = (endTime - startTime) / (DAYS_PER_YEAR * 24 * 60 * 60 * 1000);
-  if (yearsToEnd <= 0.01 || terminalValue <= 0) return null;
+  if (yearsToEnd < 30 / DAYS_PER_YEAR || terminalValue <= 0) return null;
 
   const netPresentValue = (rate: number) => {
     const base = 1 + rate;

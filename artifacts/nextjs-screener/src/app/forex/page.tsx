@@ -47,14 +47,22 @@ function fmt(n: number, decimals = 4) {
 function CurrencyConverter({ pairs }: { pairs: ForexPair[] }) {
   const [amount, setAmount] = useState("1000");
   const [fromCcy, setFromCcy] = useState("USD");
+  const [toCcy, setToCcy] = useState("INR");
 
-  const selectedPair = pairs.find(p => p.base === fromCcy);
-  const inrValue = selectedPair ? parseFloat(amount || "0") * selectedPair.price : null;
-  const ccys = pairs.map(p => p.base);
+  const fromPair = pairs.find((pair) => pair.base === fromCcy);
+  const toPair = pairs.find((pair) => pair.base === toCcy);
+  const fromRate = fromCcy === "INR" ? 1 : fromPair?.price;
+  const toRate = toCcy === "INR" ? 1 : toPair?.price;
+  const amountValue = Number(amount);
+  const convertedValue =
+    Number.isFinite(amountValue) && fromRate != null && toRate != null && toRate > 0
+      ? amountValue * (fromRate / toRate)
+      : null;
+  const ccys = [...new Set(["INR", ...pairs.map((pair) => pair.base)])];
 
   return (
     <div className="rounded-lg border bg-card p-4">
-      <h3 className="font-semibold text-sm mb-3">Currency Converter → INR</h3>
+      <h3 className="font-semibold text-sm mb-3">Currency Converter</h3>
       <div className="flex flex-wrap gap-3 items-end">
         <div>
           <label className="text-xs text-muted-foreground block mb-1">Amount</label>
@@ -67,7 +75,7 @@ function CurrencyConverter({ pairs }: { pairs: ForexPair[] }) {
           />
         </div>
         <div>
-          <label className="text-xs text-muted-foreground block mb-1">Currency</label>
+          <label className="text-xs text-muted-foreground block mb-1">From</label>
           <select
             value={fromCcy}
             onChange={e => setFromCcy(e.target.value)}
@@ -76,12 +84,22 @@ function CurrencyConverter({ pairs }: { pairs: ForexPair[] }) {
             {ccys.map(c => <option key={c} value={c}>{FLAG[c] ?? ""} {c}</option>)}
           </select>
         </div>
-        <div className="text-2xl font-bold tabular-nums text-primary">
-          = ₹{inrValue != null ? inrValue.toLocaleString("en-IN", { maximumFractionDigits: 2 }) : "—"}
+        <div>
+          <label className="text-xs text-muted-foreground block mb-1">To</label>
+          <select
+            value={toCcy}
+            onChange={(e) => setToCcy(e.target.value)}
+            className="h-9 rounded-md border border-input bg-transparent px-3 py-1 text-sm focus:outline-none focus:ring-1 focus:ring-ring"
+          >
+            {ccys.map((currency) => <option key={currency} value={currency}>{FLAG[currency] ?? ""} {currency}</option>)}
+          </select>
         </div>
-        {selectedPair && (
+        <div className="text-2xl font-bold tabular-nums text-primary">
+          = {convertedValue != null ? convertedValue.toLocaleString("en-IN", { maximumFractionDigits: 4 }) : "—"} {toCcy}
+        </div>
+        {fromRate != null && toRate != null && toRate > 0 && (
           <div className="text-xs text-muted-foreground self-end pb-1">
-            1 {fromCcy} = ₹{fmt(selectedPair.price, 2)}
+            1 {fromCcy} = {(fromRate / toRate).toLocaleString("en-IN", { maximumFractionDigits: 6 })} {toCcy}
           </div>
         )}
       </div>

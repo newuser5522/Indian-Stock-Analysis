@@ -1,4 +1,5 @@
 import { cache } from "./cache";
+import { fetchNseApi, fetchNseArchiveCsv } from "./nse";
 
 const YF_BASE = "https://query1.finance.yahoo.com";
 const YF_BASE2 = "https://query2.finance.yahoo.com";
@@ -11,15 +12,6 @@ const HEADERS = {
   "Accept-Encoding": "gzip, deflate, br",
   Origin: "https://finance.yahoo.com",
   Referer: "https://finance.yahoo.com/",
-};
-
-const NSE_BASE = "https://www.nseindia.com/api";
-const NSE_HEADERS = {
-  "User-Agent":
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-  Accept: "*/*",
-  "Accept-Language": "en-US,en;q=0.9",
-  Referer: "https://www.nseindia.com/",
 };
 
 function upstreamFetch(
@@ -45,64 +37,57 @@ export interface NseData {
 
 export async function fetchNseData(symbol: string): Promise<NseData> {
   const nseSymbol = symbol.replace(/\.(NS|BO)$/i, "").toUpperCase();
-  try {
-    const [quoteRes, tradeRes] = await Promise.all([
-      upstreamFetch(
-        `${NSE_BASE}/quote-equity?symbol=${encodeURIComponent(nseSymbol)}`,
-        { headers: NSE_HEADERS },
-      ),
-      upstreamFetch(
-        `${NSE_BASE}/quote-equity?symbol=${encodeURIComponent(nseSymbol)}&section=trade_info`,
-        { headers: NSE_HEADERS },
-      ),
-    ]);
-
-    const result: NseData = {};
-
-    if (quoteRes.ok) {
-      const quoteData = (await quoteRes.json()) as {
-        metadata?: { pdSymbolPe?: number };
-        priceInfo?: { vwap?: number };
-        industryInfo?: {
-          macro?: string;
-          sector?: string;
-          industry?: string;
-          basicIndustry?: string;
-        };
-        securityInfo?: { faceValue?: number; issuedSize?: number };
+  const quotePath = `quote-equity?symbol=${encodeURIComponent(nseSymbol)}`;
+  const [quoteData, tradeData] = await Promise.all([
+    fetchNseApi<{
+      metadata?: { pdSymbolPe?: number };
+      priceInfo?: { vwap?: number };
+      industryInfo?: {
+        macro?: string;
+        sector?: string;
+        industry?: string;
+        basicIndustry?: string;
       };
-      result.pe = quoteData.metadata?.pdSymbolPe ?? undefined;
-      result.vwap = quoteData.priceInfo?.vwap ?? undefined;
-      result.faceValue = quoteData.securityInfo?.faceValue ?? undefined;
-      result.sharesOutstanding =
-        quoteData.securityInfo?.issuedSize ?? undefined;
-      result.sector = quoteData.industryInfo?.macro ?? undefined;
-      result.industry =
-        quoteData.industryInfo?.industry ??
-        quoteData.industryInfo?.basicIndustry ??
-        undefined;
-    }
-
-    if (tradeRes.ok) {
-      const tradeData = (await tradeRes.json()) as {
-        marketDeptOrderBook?: {
-          tradeInfo?: { totalMarketCap?: number; cmAnnualVolatility?: string };
-        };
-        securityWiseDP?: { deliveryToTradedQuantity?: number };
+      securityInfo?: { faceValue?: number; issuedSize?: number };
+    }>(quotePath).catch((error) => {
+      console.warn(`NSE quote data unavailable for ${nseSymbol}`, error);
+      return null;
+    }),
+    fetchNseApi<{
+      marketDeptOrderBook?: {
+        tradeInfo?: { totalMarketCap?: number; cmAnnualVolatility?: string };
       };
-      result.marketCapCrores =
-        tradeData.marketDeptOrderBook?.tradeInfo?.totalMarketCap ?? undefined;
-      const volStr =
-        tradeData.marketDeptOrderBook?.tradeInfo?.cmAnnualVolatility;
-      result.annualVolatility = volStr ? parseFloat(volStr) : undefined;
-      result.deliveryPct =
-        tradeData.securityWiseDP?.deliveryToTradedQuantity ?? undefined;
-    }
+      securityWiseDP?: { deliveryToTradedQuantity?: number };
+    }>(`${quotePath}&section=trade_info`).catch((error) => {
+      console.warn(`NSE trade data unavailable for ${nseSymbol}`, error);
+      return null;
+    }),
+  ]);
+  const result: NseData = {};
 
-    return result;
-  } catch {
-    return {};
+  if (quoteData) {
+    result.pe = quoteData.metadata?.pdSymbolPe ?? undefined;
+    result.vwap = quoteData.priceInfo?.vwap ?? undefined;
+    result.faceValue = quoteData.securityInfo?.faceValue ?? undefined;
+    result.sharesOutstanding =
+      quoteData.securityInfo?.issuedSize ?? undefined;
+    result.sector = quoteData.industryInfo?.macro ?? undefined;
+    result.industry =
+      quoteData.industryInfo?.industry ??
+      quoteData.industryInfo?.basicIndustry ??
+      undefined;
   }
+
+  if (tradeData) {
+    result.marketCapCrores =
+      tradeData.marketDeptOrderBook?.tradeInfo?.totalMarketCap ?? undefined;
+    const volStr =
+      tradeData.marketDeptOrderBook?.tradeInfo?.cmAnnualVolatility;
+    result.annualVolatility = volStr ? parseFloat(volStr) : undefined;
+    result.deliveryPct =
+      tradeData.securityWiseDP?.deliveryToTradedQuantity ?? undefined;
+  }
+  return result;
 }
 
 async function yfFetch(url: string): Promise<unknown> {
@@ -726,6 +711,7 @@ export interface StockInsights {
   annual: FinancialSeriesPoint[];
   quarterly: FinancialSeriesPoint[];
   metrics: {
+    pe?: number;
     faceValue?: number;
     sharesOutstanding?: number;
     deliveryPct?: number;
@@ -983,6 +969,7 @@ export async function fetchStockInsights(symbol: string): Promise<StockInsights>
     annual,
     quarterly,
     metrics: {
+      pe: nse.pe,
       faceValue: nse.faceValue,
       sharesOutstanding:
         nse.sharesOutstanding ??
@@ -1531,19 +1518,9 @@ async function fetchNseDeliveryMetrics(
   let request = bhavcopyRequests.get(archiveDate);
   if (!request) {
     request = (async () => {
-      const response = await upstreamFetch(
-        `https://archives.nseindia.com/products/content/sec_bhavdata_full_${archiveDate}.csv`,
-        {
-          headers: {
-            "User-Agent": HEADERS["User-Agent"],
-            Accept: "text/csv,*/*",
-          },
-        },
+      return fetchNseArchiveCsv(
+        `products/content/sec_bhavdata_full_${archiveDate}.csv`,
       );
-      if (!response.ok) {
-        throw new Error(`NSE bhavcopy request failed: ${response.status} (${isoDate})`);
-      }
-      return response.text();
     })();
     bhavcopyRequests.set(archiveDate, request);
   }

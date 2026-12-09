@@ -31,8 +31,16 @@ export default function LoginPage() {
         redirect: false,
         callbackUrl,
       });
-      if (!result || result.error) {
-        setError("Sign-in failed. Check your credentials and server configuration.");
+      if (!result) {
+        setError("Sign-in could not be completed. Please try again.");
+        return;
+      }
+      if (result.error === "CredentialsSignin") {
+        setError("Email or password is incorrect.");
+        return;
+      }
+      if (result.error) {
+        setError("Sign-in failed because of a server or configuration issue. Please try again later.");
         return;
       }
       window.location.assign(result.url ?? callbackUrl);

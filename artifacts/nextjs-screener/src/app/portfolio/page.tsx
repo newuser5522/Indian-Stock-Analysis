@@ -39,6 +39,7 @@ import {
 } from "@/lib/format";
 import { toast } from "sonner";
 import { calculatePortfolioCagr } from "@/lib/portfolio-cagr";
+import { csvRecords } from "@/lib/csv";
 
 interface Holding {
   id: number;
@@ -136,8 +137,39 @@ export default function PortfolioPage() {
     purchaseDate: "",
     notes: "",
   });
+  const [isImportingCsv, setIsImportingCsv] = useState(false);
 
-  const { data: portfolios = [], isError: portfoliosError } = useQuery<
+  async function importPortfolioCsv(file: File) {
+    setIsImportingCsv(true);
+    try {
+      const records = csvRecords(await file.text());
+      const holdings = records.map((row) => ({
+        symbol: row.symbol,
+        name: row.name,
+        exchange: row.exchange || "NSE",
+        quantity: row.quantity ?? row.qty,
+        avgPrice: row.avg_price ?? row.average_price ?? row.avgprice,
+        purchaseDate: row.purchase_date ?? row.purchasedate ?? null,
+        notes: row.notes ?? null,
+      }));
+      const response = await fetch(apiUrl("/portfolio/import"), {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ portfolioId, holdings }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error ?? "Could not import portfolio CSV");
+      qc.invalidateQueries({ queryKey: ["portfolio", portfolioId] });
+      qc.invalidateQueries({ queryKey: ["portfolio-risk", portfolioId] });
+      toast.success(`CSV imported: ${result.added} added, ${result.updated} updated`);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : "Could not import portfolio CSV");
+    } finally {
+      setIsImportingCsv(false);
+    }
+  }
+
+  const { data: portfolios = [], isError: portfoliosError, error: portfoliosQueryError } = useQuery<
     PortfolioGroup[]
   >({
     queryKey: ["portfolio-collections"],
@@ -257,7 +289,17 @@ export default function PortfolioPage() {
       setShowAdd(false);
       setSelected(null);
       setForm({ quantity: "", avgPrice: "", purchaseDate: "", notes: "" });
-      toast.success("Holding added");
+      toast.success("Holding added", {
+        action: selected
+          ? {
+              label: "View on chart",
+              onClick: () =>
+                window.location.assign(
+                  `/chart?symbol=${encodeURIComponent(selected.symbol)}&exchange=${encodeURIComponent(selected.assetType === "mutual-fund" ? "NSE" : selected.exchDisp.toUpperCase().startsWith("B") ? "BSE" : "NSE")}`,
+                ),
+            }
+          : undefined,
+      });
     },
     onError: (error: Error) => toast.error(error.message),
   });
@@ -557,13 +599,34 @@ export default function PortfolioPage() {
           <Plus className="h-4 w-4" />
           New portfolio
         </Button>
+        <label className="inline-flex cursor-pointer items-center">
+          <input
+            type="file"
+            accept=".csv,text/csv"
+            className="sr-only"
+            disabled={isImportingCsv}
+            onChange={(event) => {
+              const file = event.target.files?.[0];
+              if (file) void importPortfolioCsv(file);
+              event.currentTarget.value = "";
+            }}
+          />
+          <span className="inline-flex h-9 items-center rounded-md border px-3 text-sm hover:bg-accent">
+            {isImportingCsv ? "Importing CSV…" : "Import CSV"}
+          </span>
+        </label>
       </div>
+      <p className="text-xs text-muted-foreground">
+        CSV columns: symbol, quantity, avg_price; optional: exchange, name, purchase_date, notes. Existing holdings will be updated.
+      </p>
       {portfoliosError && (
         <div
           role="alert"
           className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive"
         >
-          Could not load portfolio sections. Refresh the page to retry.
+          {portfoliosQueryError instanceof Error
+            ? portfoliosQueryError.message
+            : "Could not load portfolio sections. Refresh the page to retry."}
         </div>
       )}
 
@@ -1018,6 +1081,14 @@ export default function PortfolioPage() {
                         {formatChangePercent(h.regularMarketChangePercent)}
                       </td>
                       <td className="px-3 py-2.5 text-right">
+                        {h.exchange !== "MF" && (
+                          <Link
+                            href={`/chart?symbol=${encodeURIComponent(h.symbol)}&exchange=${encodeURIComponent(h.exchange.toUpperCase() === "BSE" ? "BSE" : "NSE")}`}
+                            className="mr-1 inline-flex h-6 items-center rounded px-2 text-[10px] font-semibold text-primary hover:bg-accent"
+                          >
+                            Chart
+                          </Link>
+                        )}
                         <Button
                           variant="ghost"
                           size="icon"

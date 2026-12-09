@@ -30,7 +30,8 @@ interface BulkDeal {
 }
 
 function formatDateForApi(d: Date) {
-  return `${d.getDate().toString().padStart(2, "0")}-${(d.getMonth() + 1).toString().padStart(2, "0")}-${d.getFullYear()}`;
+  const [year, month, day] = d.toISOString().slice(0, 10).split("-");
+  return `${day}-${month}-${year}`;
 }
 
 export default function BulkDealsPage() {
@@ -45,6 +46,7 @@ export default function BulkDealsPage() {
 
   const [appliedFrom, setAppliedFrom] = useState(fromDateStr);
   const [appliedTo, setAppliedTo] = useState(toDateStr);
+  const [customRange, setCustomRange] = useState(false);
   const [tab, setTab] = useState("ALL");
 
   const apiFrom = useMemo(
@@ -61,10 +63,12 @@ export default function BulkDealsPage() {
     isLoading,
     isError,
   } = useQuery<BulkDeal[]>({
-    queryKey: ["market", "bulk-deals", apiFrom, apiTo],
+    queryKey: ["market", "bulk-deals", customRange, apiFrom, apiTo],
     queryFn: async () => {
       const response = await fetch(
-        apiUrl(`/market/bulk-deals?from_date=${apiFrom}&to_date=${apiTo}`),
+        apiUrl(customRange
+          ? `/market/bulk-deals?from_date=${apiFrom}&to_date=${apiTo}`
+          : "/market/bulk-deals?session=previous"),
       );
       if (!response.ok) throw new Error("Bulk deal data request failed");
       return response.json();
@@ -89,7 +93,7 @@ export default function BulkDealsPage() {
           Bulk Deals
         </h1>
         <p className="text-sm text-muted-foreground mt-0.5">
-          Institutional & high-volume trades reported to NSE
+          End-of-day bulk deals from the previous available NSE trading session
         </p>
       </div>
 
@@ -116,6 +120,19 @@ export default function BulkDealsPage() {
 
       <div className="flex flex-col sm:flex-row gap-4 items-start sm:items-center justify-between">
         <div className="flex items-center gap-2">
+          <Button
+            variant={customRange ? "outline" : "default"}
+            onClick={() => setCustomRange(false)}
+          >
+            Previous session
+          </Button>
+          <Button
+            variant={customRange ? "default" : "outline"}
+            onClick={() => setCustomRange(true)}
+          >
+            Custom range
+          </Button>
+          {customRange && <>
           <Input
             type="date"
             value={fromDateStr}
@@ -133,10 +150,12 @@ export default function BulkDealsPage() {
             onClick={() => {
               setAppliedFrom(fromDateStr);
               setAppliedTo(toDateStr);
+              setCustomRange(true);
             }}
           >
             Apply
           </Button>
+          </>}
         </div>
 
         <Tabs value={tab} onValueChange={setTab}>

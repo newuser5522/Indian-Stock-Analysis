@@ -77,7 +77,7 @@ export async function GET(
           summary.summaryDetail?.marketCap?.raw ??
           quote?.marketCap ??
           (nse.marketCapCrores != null
-            ? nse.marketCapCrores * 1_000_000_00
+            ? nse.marketCapCrores * 10_000_000
             : undefined),
         returnOnEquity:
           summary.financialData?.returnOnEquity?.raw ??

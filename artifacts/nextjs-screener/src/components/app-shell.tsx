@@ -7,9 +7,15 @@ import { SignOutButton } from "@/components/sign-out-button";
 
 export function AppShell({ children }: { children: React.ReactNode }) {
   const isChartRoute = usePathname() === "/chart";
-  const isLoginRoute = usePathname() === "/login";
+  const pathname = usePathname() ?? "";
+  const isPublicAuthRoute = [
+    "/login",
+    "/signup",
+    "/forgot-password",
+    "/reset-password",
+  ].includes(pathname);
 
-  if (isChartRoute || isLoginRoute) {
+  if (isChartRoute || isPublicAuthRoute) {
     return <main className="h-dvh overflow-hidden">{children}</main>;
   }
 

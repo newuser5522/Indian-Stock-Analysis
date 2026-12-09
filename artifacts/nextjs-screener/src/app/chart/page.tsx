@@ -62,6 +62,7 @@ import {
   type PriceLevel,
   type WeeklyBase,
 } from "@/lib/chart-analysis";
+import { findPurchaseMarkerIndex } from "@/lib/portfolio-position";
 
 interface Candle {
   timestamp: number;
@@ -100,6 +101,24 @@ interface ChartHolding {
   currentValue: number | null;
   pnlPct: number | null;
   cagr: number | null;
+}
+
+interface ChartPositionBuy {
+  id: number;
+  portfolioId: number;
+  portfolioName: string;
+  quantity: number;
+  avgPrice: number;
+  purchaseDate: string | null;
+  notes: string | null;
+}
+
+interface ChartPosition {
+  symbol: string;
+  exchange: "NSE" | "BSE";
+  quantity: number;
+  averagePrice: number;
+  buys: ChartPositionBuy[];
 }
 
 const DRAWING_GROUPS = [
@@ -253,6 +272,18 @@ export default function ChartPage() {
   const [portfolioGroups, setPortfolioGroups] = useState<ChartPortfolioGroup[]>([]);
   const [selectedPortfolioId, setSelectedPortfolioId] = useState<number | null>(null);
   const [portfolioHoldings, setPortfolioHoldings] = useState<ChartHolding[]>([]);
+  const [position, setPosition] = useState<ChartPosition | null>(null);
+  const [positionLastPrice, setPositionLastPrice] = useState<number | null>(null);
+  const [positionPortfolioId, setPositionPortfolioId] = useState<number | null>(null);
+  const [showMyPosition, setShowMyPosition] = useState(true);
+  const [hidePositionAmounts, setHidePositionAmounts] = useState(false);
+  const [includePositionInSnapshot, setIncludePositionInSnapshot] = useState(false);
+  const [showAddPosition, setShowAddPosition] = useState(false);
+  const [addPositionQuantity, setAddPositionQuantity] = useState("");
+  const [addPositionPrice, setAddPositionPrice] = useState("");
+  const [addPositionDate, setAddPositionDate] = useState("");
+  const [addPositionNotes, setAddPositionNotes] = useState("");
+  const [addPositionError, setAddPositionError] = useState("");
   const [panelLoading, setPanelLoading] = useState(false);
   const [panelError, setPanelError] = useState("");
   const [compareInput, setCompareInput] = useState("");
@@ -317,6 +348,12 @@ export default function ChartPage() {
       );
     } catch (error) {
       console.warn("Unable to load the chart theme preference.", error);
+    }
+    try {
+      setShowMyPosition(localStorage.getItem("fintrack-chart-my-position") !== "hidden");
+      setHidePositionAmounts(localStorage.getItem("fintrack-chart-hide-position-amounts") === "true");
+    } catch (error) {
+      console.warn("Unable to load chart position preferences.", error);
     }
   }, []);
 
@@ -393,6 +430,70 @@ export default function ChartPage() {
   }, []);
 
   useEffect(() => {
+    let active = true;
+    const controller = new AbortController();
+
+    const loadPosition = async () => {
+      if (basketSymbols.length > 0) {
+        if (active) {
+          setPosition(null);
+          setPositionLastPrice(null);
+        }
+        return;
+      }
+      const exchangeParam = encodeURIComponent(exchange);
+      const symbolParam = encodeURIComponent(symbol);
+      const portfolioParam =
+        positionPortfolioId == null
+          ? ""
+          : `&portfolioId=${encodeURIComponent(String(positionPortfolioId))}`;
+      try {
+        const response = await fetch(
+          apiUrl(`/portfolio/position?symbol=${symbolParam}&exchange=${exchangeParam}${portfolioParam}`),
+          { signal: controller.signal, cache: "no-store" },
+        );
+        const body = await response.json().catch(() => null) as
+          | { position?: ChartPosition | null; lastPrice?: number | null; error?: string }
+          | null;
+        if (!response.ok) {
+          if (response.status === 401) {
+            if (active) {
+              setPosition(null);
+              setPositionLastPrice(null);
+            }
+            return;
+          }
+          throw new Error(typeof body?.error === "string" ? body.error : "Unable to load position");
+        }
+        if (!active) return;
+        setPosition(body?.position ?? null);
+        setPositionLastPrice(
+          typeof body?.lastPrice === "number" && Number.isFinite(body.lastPrice)
+            ? body.lastPrice
+            : null,
+        );
+      } catch (cause) {
+        if (cause instanceof DOMException && cause.name === "AbortError") return;
+        if (active) {
+          setPosition(null);
+          setPositionLastPrice(null);
+        }
+      }
+    };
+
+    if (document.visibilityState === "visible") void loadPosition();
+    const onVisibilityChange = () => {
+      if (document.visibilityState === "visible") void loadPosition();
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      active = false;
+      controller.abort();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [symbol, exchange, positionPortfolioId, basketSymbols, reloadSequence]);
+
+  useEffect(() => {
     if (!storageKey) return;
     const onStorage = (event: StorageEvent) => {
       if (event.key === storageKey) setChartAlerts(loadStockAlerts(storageKey));
@@ -414,9 +515,23 @@ export default function ChartPage() {
   useEffect(() => {
     try {
       const saved = localStorage.getItem(`fintrack-chart-drawings:${symbol}`);
-      setDrawings(saved ? (JSON.parse(saved) as Drawing[]) : []);
+      const parsedDrawings: unknown = saved ? JSON.parse(saved) : [];
+      const validDrawings = Array.isArray(parsedDrawings)
+        ? parsedDrawings.filter((drawing): drawing is Drawing =>
+            typeof drawing === "object" &&
+            drawing !== null &&
+            typeof (drawing as Drawing).id === "string" &&
+            typeof (drawing as Drawing).tool === "string" &&
+            Array.isArray((drawing as Drawing).points))
+        : [];
+      setDrawings(validDrawings);
       const savedLevels = localStorage.getItem(`fintrack-chart-levels:${symbol}`);
-      setHorizontalLevels(savedLevels ? (JSON.parse(savedLevels) as number[]) : []);
+      const parsedLevels: unknown = savedLevels ? JSON.parse(savedLevels) : [];
+      setHorizontalLevels(
+        Array.isArray(parsedLevels)
+          ? parsedLevels.filter((level): level is number => typeof level === "number" && Number.isFinite(level))
+          : [],
+      );
     } catch (cause) {
       console.warn("Unable to load saved chart overlays.", cause);
       setDrawings([]);
@@ -692,6 +807,31 @@ export default function ChartPage() {
   const plotWidth = WIDTH - LEFT - RIGHT;
   const step = plotWidth / visibleCount;
   const xAt = (index: number) => LEFT + step * (index - visibleStart + 0.5) + panOffsetX;
+  const positionLastPriceValue =
+    positionLastPrice ??
+    (data[data.length - 1]?.close ?? null);
+  const positionPnl =
+    position && positionLastPriceValue != null
+      ? (positionLastPriceValue - position.averagePrice) * position.quantity
+      : null;
+  const positionPnlPct =
+    position && positionLastPriceValue != null
+      ? (positionLastPriceValue / position.averagePrice - 1) * 100
+      : null;
+  const positionIsPositive =
+    positionPnl != null
+      ? positionPnl > 0
+      : positionLastPriceValue != null && position
+        ? positionLastPriceValue > position.averagePrice
+        : null;
+  const positionColor =
+    positionIsPositive == null
+      ? "#9298a2"
+      : positionIsPositive
+        ? "#22c55e"
+        : positionPnl === 0
+          ? "#9298a2"
+          : "#ef4444";
   const axisTransform = (value: number) =>
     !percentScale && axisType === "Logarithmic"
       ? Math.log(Math.max(value, Number.MIN_VALUE))
@@ -707,6 +847,31 @@ export default function ChartPage() {
   const yPrice = (value: number) => {
     return yForScaleValue(toScaleValue(value));
   };
+  const positionY = position ? yPrice(position.averagePrice) : null;
+  const positionYClamped =
+    positionY == null
+      ? null
+      : Math.max(TOP + 7, Math.min(priceBottom - 7, positionY));
+  const positionVisible =
+    positionY != null &&
+    positionY >= TOP &&
+    positionY <= priceBottom;
+  const positionMarkers = position
+    ? position.buys.flatMap((buy) => {
+        const markerIndex = findPurchaseMarkerIndex(
+          data.map((candle) => candle.timestamp),
+          buy.purchaseDate,
+          visibleStart,
+          visibleEnd,
+        );
+        if (markerIndex == null) return [];
+        return [{
+          buy,
+          index: markerIndex,
+          candle: data[markerIndex],
+        }];
+      })
+    : [];
   const yToPrice = (y: number) => {
     const baseY = priceCenterY + (y - priceCenterY - priceOffset) / priceZoom;
     const ratio = (baseY - TOP) / (priceBottom - TOP);
@@ -1257,10 +1422,67 @@ export default function ChartPage() {
 
   async function toggleFullscreen() {
     if (!chartRef.current) return;
-    if (document.fullscreenElement) {
-      await document.exitFullscreen();
-    } else {
-      await chartRef.current.requestFullscreen();
+    try {
+      if (document.fullscreenElement) {
+        if (typeof document.exitFullscreen === "function") await document.exitFullscreen();
+      } else if (typeof chartRef.current.requestFullscreen === "function") {
+        await chartRef.current.requestFullscreen();
+      } else {
+        setDownloadError("Fullscreen is not supported by this browser.");
+      }
+    } catch (cause) {
+      console.warn("Fullscreen request failed.", cause);
+      setDownloadError("Fullscreen is unavailable.");
+    }
+  }
+
+  async function savePositionFromChart() {
+    const quantity = Number(addPositionQuantity);
+    const avgPrice = Number(addPositionPrice);
+    const targetPortfolioId =
+      positionPortfolioId ??
+      selectedPortfolioId ??
+      portfolioGroups[0]?.id ??
+      null;
+    if (
+      targetPortfolioId == null ||
+      !Number.isFinite(quantity) ||
+      quantity <= 0 ||
+      !Number.isFinite(avgPrice) ||
+      avgPrice <= 0
+    ) {
+      setAddPositionError("Choose a portfolio and enter quantity and buy price.");
+      return;
+    }
+    setAddPositionError("");
+    try {
+      const response = await fetch(apiUrl("/portfolio"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          portfolioId: targetPortfolioId,
+          symbol: symbol.replace(/\.(NS|BO)$/i, ""),
+          name: symbolInput || symbol.replace(/\.(NS|BO)$/i, ""),
+          exchange,
+          quantity,
+          avgPrice,
+          purchaseDate: addPositionDate || null,
+          notes: addPositionNotes || null,
+        }),
+      });
+      const body = await response.json().catch(() => null) as { error?: string } | null;
+      if (!response.ok) {
+        throw new Error(body?.error ?? "Could not add holding");
+      }
+      setShowAddPosition(false);
+      setAddPositionQuantity("");
+      setAddPositionPrice("");
+      setAddPositionDate("");
+      setAddPositionNotes("");
+      setShowMyPosition(true);
+      setReloadSequence((current) => current + 1);
+    } catch (cause) {
+      setAddPositionError(cause instanceof Error ? cause.message : "Could not add holding");
     }
   }
 
@@ -1268,8 +1490,12 @@ export default function ChartPage() {
     if (!svgRef.current) return;
     setDownloadError(null);
     const chartComputedStyle = getComputedStyle(chartRef.current ?? document.body);
+    const svgForDownload = svgRef.current.cloneNode(true) as SVGSVGElement;
+    if (!includePositionInSnapshot) {
+      svgForDownload.querySelectorAll('[aria-label="My position"]').forEach((node) => node.remove());
+    }
     const svg = new XMLSerializer()
-      .serializeToString(svgRef.current)
+      .serializeToString(svgForDownload)
       .replaceAll("currentColor", chartComputedStyle.color)
       .replaceAll("var(--card)", chartComputedStyle.backgroundColor)
       .replaceAll(
@@ -1605,6 +1831,15 @@ export default function ChartPage() {
             </div>
           )}
           <div className="ml-auto flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              aria-pressed={includePositionInSnapshot}
+              onClick={() => setIncludePositionInSnapshot((enabled) => !enabled)}
+              className={`rounded px-2 py-1.5 text-[10px] ${includePositionInSnapshot ? "border border-[#66a3ff] text-[#66a3ff]" : "text-[#9298a2] hover:bg-[#24262a]"}`}
+              title="Include my position in chart downloads"
+            >
+              Include my position
+            </button>
             <button type="button" onClick={downloadChart} className="rounded p-1.5 text-[#a6acb5] hover:bg-[#24262a] hover:text-white" aria-label="Download screenshot" title="Download screenshot"><Download className="h-4 w-4" /></button>
             <button type="button" onClick={() => void toggleFullscreen()} className="rounded p-1.5 text-[#a6acb5] hover:bg-[#24262a] hover:text-white" aria-label={fullscreen ? "Exit full screen" : "Full screen"} title={fullscreen ? "Exit full screen" : "Full screen"}>
               {fullscreen ? <X className="h-4 w-4" /> : <Maximize2 className="h-4 w-4" />}
@@ -1666,6 +1901,72 @@ export default function ChartPage() {
           <div className="flex min-h-10 flex-wrap items-center justify-between gap-x-2 gap-y-1 border-b border-[#26272a] px-3 py-2">
             <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
               <span className="text-sm font-bold">{symbolInput}</span>
+              {showMyPosition && position && (
+                <span className="rounded border border-[#34363a] bg-[#17181a] px-1.5 py-0.5 text-[10px] text-[#c2c5cb]" title="My position">
+                  Held, {hidePositionAmounts ? "shares hidden" : `${position.quantity.toLocaleString("en-IN", { maximumFractionDigits: 6 })} shares`}
+                </span>
+              )}
+              {position && (
+                <span className="inline-flex items-center gap-1 rounded border border-[#34363a] bg-[#17181a] px-1.5 py-0.5 text-[10px]">
+                  <button
+                    type="button"
+                    aria-label={showMyPosition ? "Hide my position" : "Show my position"}
+                    title={showMyPosition ? "Hide my position" : "Show my position"}
+                    onClick={() => {
+                      const next = !showMyPosition;
+                      setShowMyPosition(next);
+                      try {
+                        localStorage.setItem("fintrack-chart-my-position", next ? "visible" : "hidden");
+                      } catch (error) {
+                        console.error("Unable to save my-position preference.", error);
+                      }
+                    }}
+                    className="text-[#c2c5cb]"
+                  >
+                    {showMyPosition ? <Eye className="h-3 w-3" /> : <EyeOff className="h-3 w-3" />}
+                  </button>
+                  <span>My position</span>
+                  <button
+                    type="button"
+                    aria-pressed={hidePositionAmounts}
+                    onClick={() => {
+                      const next = !hidePositionAmounts;
+                      setHidePositionAmounts(next);
+                      try {
+                        localStorage.setItem("fintrack-chart-hide-position-amounts", String(next));
+                      } catch (error) {
+                        console.error("Unable to save position amount preference.", error);
+                      }
+                    }}
+                    className={`rounded px-1 ${hidePositionAmounts ? "text-[#66a3ff]" : "text-[#9298a2]"}`}
+                    title="Hide amounts"
+                  >
+                    Hide amounts
+                  </button>
+                  {positionLastPriceValue != null &&
+                    (position.averagePrice > positionLastPriceValue * 3 ||
+                      position.averagePrice * 3 < positionLastPriceValue) && (
+                      <span className="text-[9px] text-amber-400" title="Average price may need adjustment for a split or bonus">
+                        Split warning
+                      </span>
+                    )}
+                  {portfolioGroups.length > 1 && (
+                    <select
+                      aria-label="My position portfolio"
+                      value={positionPortfolioId ?? ""}
+                      onChange={(event) =>
+                        setPositionPortfolioId(event.target.value ? Number(event.target.value) : null)
+                      }
+                      className="max-w-28 bg-transparent text-[10px]"
+                    >
+                      <option value="">All portfolios</option>
+                      {portfolioGroups.map((group) => (
+                        <option key={group.id} value={group.id}>{group.name}</option>
+                      ))}
+                    </select>
+                  )}
+                </span>
+              )}
               <span className="text-xs text-[#8b9099]">
                 {exchange} · {query.interval}
                 {basketSymbols.length > 0 && " · Sum spread"}
@@ -1731,6 +2032,23 @@ export default function ChartPage() {
                 onPointerCancel={(event) => {
                   finishChartPan(event);
                   skipClickRef.current = false;
+                }}
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  if (basketSymbols.length > 0) return;
+                  const bounds = event.currentTarget.getBoundingClientRect();
+                  const y = ((event.clientY - bounds.top) / bounds.height) * HEIGHT;
+                  const x = ((event.clientX - bounds.left) / bounds.width) * WIDTH;
+                  if (x < LEFT || x > WIDTH - RIGHT || y < TOP || y > priceBottom) return;
+                  setShowAddPosition(true);
+                  setAddPositionPrice(String(yToPrice(y).toFixed(2)));
+                  setAddPositionDate(new Intl.DateTimeFormat("en-CA", {
+                    timeZone: "Asia/Kolkata",
+                    year: "numeric",
+                    month: "2-digit",
+                    day: "2-digit",
+                  }).format(new Date()));
+                  setChartPanel("portfolio");
                 }}
                 onClick={onChartClick}
                 onDoubleClick={(event) => {
@@ -1819,6 +2137,93 @@ export default function ChartPage() {
                     pointerEvents="none"
                   />
                 ))}
+                {showMyPosition && position && (
+                  <g aria-label="My position">
+                    {positionVisible && positionY != null && (
+                      <line
+                        x1={LEFT}
+                        x2={WIDTH - RIGHT}
+                        y1={positionY}
+                        y2={positionY}
+                        stroke={positionColor}
+                        strokeWidth="1.5"
+                        strokeDasharray="6 5"
+                        pointerEvents="none"
+                      />
+                    )}
+                    {positionYClamped != null && (
+                      <g pointerEvents="none">
+                        <line
+                          x1={WIDTH - RIGHT}
+                          x2={WIDTH - RIGHT + 7}
+                          y1={positionYClamped}
+                          y2={positionYClamped}
+                          stroke={positionColor}
+                          strokeWidth="1.5"
+                        />
+                        <rect
+                          x={WIDTH - RIGHT + 7}
+                          y={positionYClamped - 11}
+                          width={70}
+                          height={22}
+                          rx={3}
+                          fill={positionColor}
+                        />
+                        <text
+                          x={WIDTH - RIGHT + 11}
+                          y={positionYClamped + 4}
+                          fill="#ffffff"
+                          fontSize="9"
+                          fontWeight="700"
+                        >
+                          Avg {formatScaleValue(position.averagePrice)}
+                        </text>
+                      </g>
+                    )}
+                    {positionVisible && positionY != null && (
+                      <g>
+                        <rect
+                          x={LEFT + 8}
+                          y={positionY > TOP + 35 ? positionY - 28 : positionY + 6}
+                          width={hidePositionAmounts ? 86 : 210}
+                          height={22}
+                          rx={4}
+                          fill="#17181a"
+                          stroke={positionColor}
+                          opacity="0.96"
+                        >
+                          <title>
+                            {`Unrealised, before charges and tax. ${hidePositionAmounts
+                              ? `${position.quantity.toLocaleString("en-IN", { maximumFractionDigits: 6 })} shares`
+                              : `${position.quantity.toLocaleString("en-IN", { maximumFractionDigits: 6 })} shares, ${positionPnl == null || positionPnlPct == null ? "P and L unavailable" : `${positionPnl >= 0 ? "+" : ""}₹${positionPnl.toLocaleString("en-IN", { maximumFractionDigits: 2 })} (${positionPnlPct >= 0 ? "+" : ""}${positionPnlPct.toFixed(2)}%)`}`}`}
+                          </title>
+                        </rect>
+                        <text
+                          x={LEFT + 14}
+                          y={(positionY > TOP + 35 ? positionY - 28 : positionY + 6) + 15}
+                          fill={positionColor}
+                          fontSize="10"
+                          fontWeight="700"
+                        >
+                          {hidePositionAmounts
+                            ? `${position.quantity.toLocaleString("en-IN", { maximumFractionDigits: 6 })} shares`
+                            : `${position.quantity.toLocaleString("en-IN", { maximumFractionDigits: 6 })} shares, ${positionPnl == null || positionPnlPct == null ? "P and L unavailable" : `${positionPnl >= 0 ? "+" : ""}₹${positionPnl.toLocaleString("en-IN", { maximumFractionDigits: 2 })} (${positionPnlPct >= 0 ? "+" : ""}${positionPnlPct.toFixed(2)}%)`}`}
+                        </text>
+                      </g>
+                    )}
+                    {positionMarkers.map(({ buy, index, candle }) => (
+                      <g
+                        key={`buy-${buy.id}`}
+                        transform={`translate(${xAt(index)},${Math.min(priceBottom - 4, yPrice(candle.low) + 12)})`}
+                        pointerEvents="auto"
+                      >
+                        <path d="M 0 0 L -5 9 L 5 9 Z" fill={positionColor}>
+                          <title>{`Bought ${buy.quantity} at ₹${buy.avgPrice.toLocaleString("en-IN", { maximumFractionDigits: 2 })}${buy.purchaseDate ? ` on ${buy.purchaseDate}` : ""}${buy.portfolioName ? `, ${buy.portfolioName}` : ""}`}</title>
+                        </path>
+                      </g>
+                    ))}
+                  </g>
+                )}
                 {hasVolume &&
                   data.map((candle, index) => {
                     if (index < visibleStart || index > visibleEnd) return null;
@@ -2483,6 +2888,97 @@ export default function ChartPage() {
             )}
             {chartPanel === "portfolio" && (
               <div className="min-h-0 flex-1 overflow-y-auto">
+                {!position && basketSymbols.length === 0 && (
+                  <div className="border-b border-[#34363a] p-3">
+                    {!showAddPosition ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setShowAddPosition(true);
+                          setAddPositionPrice(String(positionLastPrice ?? data[data.length - 1]?.close ?? ""));
+                          setAddPositionDate(new Intl.DateTimeFormat("en-CA", {
+                            timeZone: "Asia/Kolkata",
+                            year: "numeric",
+                            month: "2-digit",
+                            day: "2-digit",
+                          }).format(new Date()));
+                        }}
+                        className="w-full rounded border border-[#34363a] px-2 py-2 text-xs text-[#66a3ff] hover:bg-[#24262a]"
+                      >
+                        Add to portfolio
+                      </button>
+                    ) : (
+                      <div className="space-y-2">
+                        <label className="block text-[10px] text-[#9298a2]">
+                          Portfolio
+                          <select
+                            aria-label="Add position portfolio"
+                            value={positionPortfolioId ?? selectedPortfolioId ?? portfolioGroups[0]?.id ?? ""}
+                            onChange={(event) =>
+                              setPositionPortfolioId(event.target.value ? Number(event.target.value) : null)
+                            }
+                            className="mt-1 w-full rounded border border-[#34363a] bg-[#212326] px-2 py-1.5 text-xs"
+                          >
+                            {portfolioGroups.map((group) => (
+                              <option key={group.id} value={group.id}>{group.name}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="block text-[10px] text-[#9298a2]">
+                          Quantity
+                          <input
+                            type="number"
+                            min="0.000001"
+                            step="any"
+                            value={addPositionQuantity}
+                            onChange={(event) => setAddPositionQuantity(event.target.value)}
+                            className="mt-1 w-full rounded border border-[#34363a] bg-[#212326] px-2 py-1.5 text-xs"
+                          />
+                        </label>
+                        <label className="block text-[10px] text-[#9298a2]">
+                          Buy price
+                          <input
+                            type="number"
+                            min="0.000001"
+                            step="any"
+                            value={addPositionPrice}
+                            onChange={(event) => setAddPositionPrice(event.target.value)}
+                            className="mt-1 w-full rounded border border-[#34363a] bg-[#212326] px-2 py-1.5 text-xs"
+                          />
+                        </label>
+                        <label className="block text-[10px] text-[#9298a2]">
+                          Purchase date
+                          <input
+                            type="date"
+                            value={addPositionDate}
+                            max={new Intl.DateTimeFormat("en-CA", {
+                              timeZone: "Asia/Kolkata",
+                              year: "numeric",
+                              month: "2-digit",
+                              day: "2-digit",
+                            }).format(new Date())}
+                            onChange={(event) => setAddPositionDate(event.target.value)}
+                            className="mt-1 w-full rounded border border-[#34363a] bg-[#212326] px-2 py-1.5 text-xs"
+                          />
+                        </label>
+                        <label className="block text-[10px] text-[#9298a2]">
+                          Notes
+                          <input
+                            value={addPositionNotes}
+                            maxLength={2000}
+                            onChange={(event) => setAddPositionNotes(event.target.value)}
+                            className="mt-1 w-full rounded border border-[#34363a] bg-[#212326] px-2 py-1.5 text-xs"
+                          />
+                        </label>
+                        {addPositionError && <p role="alert" className="text-[10px] text-rose-400">{addPositionError}</p>}
+                        <div className="flex gap-2">
+                          <button type="button" onClick={() => void savePositionFromChart()} className="flex-1 rounded bg-primary px-2 py-1.5 text-xs text-primary-foreground">Save</button>
+                          <button type="button" onClick={() => setShowAddPosition(false)} className="rounded border border-[#34363a] px-2 py-1.5 text-xs">Cancel</button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                )}
                 {portfolioGroups.length > 0 && (
                   <label className="block border-b border-[#34363a] p-3 text-[10px] text-[#9298a2]">
                     Portfolio

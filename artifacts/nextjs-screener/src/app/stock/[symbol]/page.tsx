@@ -2,7 +2,7 @@
 
 import { useParams } from "next/navigation";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import {
   ComposedChart, LineChart, Line, Bar, Area, XAxis, YAxis, Tooltip,
@@ -12,8 +12,8 @@ import { ArrowLeft, Star, StarOff, TrendingUp, TrendingDown, ExternalLink, Clock
 import { Button } from "@/components/ui/button";
 import { apiUrl } from "@/lib/api-url";
 import {
-  formatPrice, formatChangePercent, formatMarketCap, formatPercent,
-  formatRatio, formatVolume, changeColor, changeBg, displaySymbol,
+  formatPrice, formatChangePercent, formatMarketCap,
+  formatVolume, changeColor, changeBg, displaySymbol,
 } from "@/lib/format";
 import { isFno } from "@/lib/fno-stocks";
 import { toast } from "sonner";
@@ -28,6 +28,7 @@ import {
   StockInsightsDashboard,
   type BulkDeal,
   type InsightTab,
+  type FinancialSeriesPoint,
   type OwnershipData,
   type StockInsights,
 } from "@/components/stock-insights";
@@ -76,6 +77,7 @@ interface NewsItem { uuid: string; title: string; publisher: string; link: strin
 interface Filing { title: string; date: string; type: string; category: string; url?: string }
 interface TechnicalPoint {
   date: string;
+  timestamp: number;
   close: number;
   volume: number;
   rsi: number | null;
@@ -90,16 +92,155 @@ interface TechnicalPoint {
 
 /* ─── Constants ─────────────────────────────────────────────────────────── */
 const PERIODS = [
-  { label: "5D", value: "5d", interval: "15m" },
-  { label: "1M", value: "1mo", interval: "1d" },
-  { label: "3M", value: "3mo", interval: "1d" },
-  { label: "6M", value: "6mo", interval: "1d" },
-  { label: "1Y", value: "1y", interval: "1d" },
-  { label: "5Y", value: "5y", interval: "1d" },
+  { label: "1M", value: "1mo", interval: "1d", years: 1 / 12 },
+  { label: "6M", value: "6mo", interval: "1d", years: 0.5 },
+  { label: "1Yr", value: "1y", interval: "1d", years: 1 },
+  { label: "3Yr", value: "3y", interval: "1d", years: 3 },
+  { label: "5Yr", value: "5y", interval: "1d", years: 5 },
+  { label: "10Yr", value: "10y", interval: "1d", years: 10 },
+  { label: "Max", value: "max", interval: "1d", years: null },
 ];
 const TECHNICAL_VIEWS = ["Charts", "Volume & Delivery", "Price History"] as const;
 type TechnicalView = (typeof TECHNICAL_VIEWS)[number];
+type TechnicalChart =
+  | "price"
+  | "pe"
+  | "evEbitda"
+  | "priceToBook"
+  | "priceToSales";
 const HISTORY_PAGE_SIZE = 20;
+
+interface ValuationChartPoint {
+  date: string;
+  timestamp: number;
+  close: number;
+  volume: number;
+  pe: number | null;
+  evEbitda: number | null;
+  priceToBook: number | null;
+  priceToSales: number | null;
+  epsSupport: number | null;
+  ebitdaSupport: number | null;
+  bookValueSupport: number | null;
+  revenueSupport: number | null;
+}
+
+type ValuationMetric = Exclude<TechnicalChart, "price">;
+
+const VALUATION_CHART_CONFIG: Record<
+  ValuationMetric,
+  {
+    label: string;
+    ratioKey: "pe" | "evEbitda" | "priceToBook" | "priceToSales";
+    supportKey:
+      | "epsSupport"
+      | "ebitdaSupport"
+      | "bookValueSupport"
+      | "revenueSupport";
+    supportLabel: string;
+    supportUnit: "price" | "crores";
+  }
+> = {
+  pe: {
+    label: "P/E Ratio",
+    ratioKey: "pe",
+    supportKey: "epsSupport",
+    supportLabel: "EPS (TTM)",
+    supportUnit: "price",
+  },
+  evEbitda: {
+    label: "EV / EBITDA",
+    ratioKey: "evEbitda",
+    supportKey: "ebitdaSupport",
+    supportLabel: "EBITDA (₹ Cr)",
+    supportUnit: "crores",
+  },
+  priceToBook: {
+    label: "Price / Book",
+    ratioKey: "priceToBook",
+    supportKey: "bookValueSupport",
+    supportLabel: "Book value per share",
+    supportUnit: "price",
+  },
+  priceToSales: {
+    label: "Price / Sales",
+    ratioKey: "priceToSales",
+    supportKey: "revenueSupport",
+    supportLabel: "Revenue (₹ Cr)",
+    supportUnit: "crores",
+  },
+};
+
+type FinancialTotalKey = "eps" | "ebitda" | "revenue";
+
+function isTechnicalChart(value: string): value is TechnicalChart {
+  return (
+    value === "price" ||
+    value === "pe" ||
+    value === "evEbitda" ||
+    value === "priceToBook" ||
+    value === "priceToSales"
+  );
+}
+
+function median(values: number[]): number | null {
+  if (values.length === 0) return null;
+  const sorted = [...values].sort((left, right) => left - right);
+  const middle = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 0
+    ? (sorted[middle - 1] + sorted[middle]) / 2
+    : sorted[middle];
+}
+
+function formatSupportValue(value: number, unit: "price" | "crores"): string {
+  return unit === "crores"
+    ? `₹${value.toLocaleString("en-IN", { maximumFractionDigits: 0 })} Cr`
+    : formatPrice(value);
+}
+
+function sumFinancialWindow(
+  points: FinancialSeriesPoint[],
+  endIndex: number,
+  key: FinancialTotalKey,
+): number | null {
+  const window = points.slice(endIndex - 3, endIndex + 1);
+  if (window.length !== 4) return null;
+  let total = 0;
+  for (const point of window) {
+    const value = point[key];
+    if (value == null || !Number.isFinite(value)) return null;
+    total += value;
+  }
+  return total;
+}
+
+function financialTimestamp(date: string, delayDays: number): number | null {
+  const timestamp = Date.parse(`${date}T00:00:00.000Z`);
+  return Number.isFinite(timestamp)
+    ? timestamp / 1000 + delayDays * 24 * 60 * 60
+    : null;
+}
+
+function formatChartDate(value: string): string {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime())
+    ? value
+    : date.toLocaleDateString("en-IN", {
+        month: "short",
+        year: "2-digit",
+      });
+}
+
+function formatChartLabel(value: string): string {
+  const date = new Date(`${value}T00:00:00.000Z`);
+  return Number.isNaN(date.getTime())
+    ? value
+    : date.toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      });
+}
 
 /* ─── RSI computation ───────────────────────────────────────────────────── */
 function computeRSI(closes: number[], period = 14): (number | null)[] {
@@ -170,7 +311,13 @@ async function fetchStockData<T>(url: string): Promise<T> {
 }
 
 function computeTechnicalData(
-  data: { date: string; close: number; volume: number; rsi: number | null }[],
+  data: {
+    date: string;
+    timestamp: number;
+    close: number;
+    volume: number;
+    rsi: number | null;
+  }[],
 ): TechnicalPoint[] {
   let ema12: number | null = null;
   let ema26: number | null = null;
@@ -204,6 +351,7 @@ function computeTechnicalData(
 
     return {
       date: point.date,
+      timestamp: point.timestamp,
       close: point.close,
       volume: point.volume,
       rsi: point.rsi,
@@ -307,10 +455,11 @@ function RSIChart({ data }: { data: { date: string; rsi: number | null }[] }) {
         <ReferenceLine y={50} stroke="hsl(217,33%,28%)" strokeDasharray="2 4" strokeOpacity={0.5} strokeWidth={1} />
         <ReferenceLine y={40} stroke="hsl(217,33%,30%)" strokeDasharray="2 4" strokeOpacity={0.5} strokeWidth={1} />
         <ReferenceLine y={30} stroke="#22c55e" strokeDasharray="3 3" strokeOpacity={0.7} strokeWidth={1} />
-        <XAxis dataKey="date" tick={{ fontSize: 9, fill: "hsl(215,20%,55%)" }} interval="preserveStartEnd" tickLine={false} axisLine={false} />
+        <XAxis dataKey="date" tickFormatter={formatChartDate} tick={{ fontSize: 9, fill: "hsl(215,20%,55%)" }} interval="preserveStartEnd" tickLine={false} axisLine={false} />
         <YAxis domain={[0, 100]} tick={{ fontSize: 9, fill: "hsl(215,20%,55%)" }} tickLine={false} axisLine={false}
           ticks={[0, 30, 40, 50, 60, 70, 100]} width={26} />
         <Tooltip contentStyle={TOOLTIP_STYLE}
+          labelFormatter={(label) => formatChartLabel(String(label))}
           // eslint-disable-next-line @typescript-eslint/no-explicit-any
           formatter={(v: any, name: string) => {
             if (v == null) return ["—", name];
@@ -332,7 +481,8 @@ function RSIChart({ data }: { data: { date: string; rsi: number | null }[] }) {
 export default function StockPage() {
   const params = useParams();
   const rawSymbol = decodeURIComponent((params?.symbol as string | undefined) ?? "");
-  const [period, setPeriod] = useState(PERIODS[2]);
+  const [period, setPeriod] = useState(PERIODS[4]);
+  const [technicalChart, setTechnicalChart] = useState<TechnicalChart>("price");
   const [activeTab, setActiveTab] = useState<InsightTab>("Advanced Insights");
   const [technicalView, setTechnicalView] = useState<TechnicalView>("Charts");
   const [historyPage, setHistoryPage] = useState(0);
@@ -363,11 +513,21 @@ export default function StockPage() {
     enabled: !!rawSymbol,
     staleTime: 5 * 60 * 1000,
   });
-  const { data: history, isLoading: historyLoading } = useQuery<HistoryPoint[]>({
+  const { data: history, isLoading: historyLoading, isError: historyError } = useQuery<HistoryPoint[]>({
     queryKey: ["stock", "history", rawSymbol, period.value],
-    queryFn: () =>
-      fetch(apiUrl(`/stocks/history/${encodeURIComponent(rawSymbol)}?period=${period.value}&interval=${period.interval}`)).then(r => r.json()),
-    enabled: !!rawSymbol,
+    queryFn: async () => {
+      const requestPeriod = period.value === "3y" ? "5y" : period.value;
+      const response = await fetch(
+        apiUrl(
+          `/stocks/history/${encodeURIComponent(rawSymbol)}?period=${requestPeriod}&interval=${period.interval}`,
+        ),
+      );
+      if (!response.ok) {
+        throw new Error("Historical stock data is unavailable.");
+      }
+      return response.json();
+    },
+    enabled: !!rawSymbol && activeTab === "Technicals" && technicalView === "Charts",
   });
   const {
     data: historyTableData,
@@ -448,14 +608,159 @@ export default function StockPage() {
   });
 
   /* Chart data */
-  const closes = (history ?? []).map(h => h.close);
-  const rsiArr = computeRSI(closes);
-  const chartData = (history ?? []).map((h, i) => ({
-    date: new Date(h.timestamp * 1000).toLocaleDateString("en-IN", { day: "2-digit", month: "short" }),
-    close: h.close,
-    volume: h.volume,
-    rsi: rsiArr[i] ?? null,
-  }));
+  const selectedHistory = useMemo(() => {
+    const data = history ?? [];
+    if (period.years == null || data.length === 0) return data;
+    const latestTimestamp = data.at(-1)?.timestamp;
+    if (latestTimestamp == null) return data;
+    const startTimestamp =
+      latestTimestamp - period.years * 365.25 * 24 * 60 * 60;
+    return data.filter((point) => point.timestamp >= startTimestamp);
+  }, [history, period.years]);
+  const rsiArr = useMemo(
+    () => computeRSI(selectedHistory.map((point) => point.close)),
+    [selectedHistory],
+  );
+  const chartData = useMemo(
+    () =>
+      selectedHistory.map((h, i) => ({
+        date: new Date(h.timestamp * 1000).toISOString().slice(0, 10),
+        timestamp: h.timestamp,
+        close: h.close,
+        volume: h.volume,
+        rsi: rsiArr[i] ?? null,
+      })),
+    [rsiArr, selectedHistory],
+  );
+  const valuationChartData = useMemo<ValuationChartPoint[]>(() => {
+    if (!insights) return [];
+
+    const annualSnapshots = insights.annual.flatMap((point) => {
+      const availableAt = financialTimestamp(point.date, 120);
+      if (availableAt == null) return [];
+      return [{
+        availableAt,
+        eps: point.eps ?? null,
+        ebitda: point.ebitda ?? null,
+        revenue: point.revenue ?? null,
+        equity: point.equity ?? null,
+        debt: point.debt ?? null,
+        cash: point.cash ?? null,
+      }];
+    });
+    const quarterlySnapshots = insights.quarterly.flatMap((point, index) => {
+      const availableAt = financialTimestamp(point.date, 45);
+      if (availableAt == null) return [];
+      return [{
+        availableAt,
+        eps: sumFinancialWindow(insights.quarterly, index, "eps"),
+        ebitda: sumFinancialWindow(insights.quarterly, index, "ebitda"),
+        revenue: sumFinancialWindow(insights.quarterly, index, "revenue"),
+        equity: point.equity ?? null,
+        debt: point.debt ?? null,
+        cash: point.cash ?? null,
+      }];
+    });
+    const snapshots = [...annualSnapshots, ...quarterlySnapshots]
+      .filter((snapshot) =>
+        snapshot.eps != null ||
+        snapshot.ebitda != null ||
+        snapshot.revenue != null ||
+        snapshot.equity != null,
+      )
+      .sort((left, right) => left.availableAt - right.availableAt);
+
+    const currentPrice = quote?.regularMarketPrice;
+    const marketCapShareCount =
+      fundamentals?.marketCap != null &&
+      currentPrice != null &&
+      currentPrice > 0
+        ? fundamentals.marketCap / currentPrice
+        : null;
+    const shareCount =
+      marketCapShareCount != null && marketCapShareCount > 0
+        ? marketCapShareCount
+        : insights.metrics.sharesOutstanding;
+    let snapshotIndex = -1;
+    let previousSnapshotAt: number | null = null;
+
+    return chartData.map((point) => {
+      while (
+        snapshotIndex + 1 < snapshots.length &&
+        snapshots[snapshotIndex + 1].availableAt <= point.timestamp
+      ) {
+        snapshotIndex += 1;
+      }
+
+      const snapshot = snapshots[snapshotIndex];
+      if (!snapshot) {
+        return {
+          ...point,
+          pe: null,
+          evEbitda: null,
+          priceToBook: null,
+          priceToSales: null,
+          epsSupport: null,
+          ebitdaSupport: null,
+          bookValueSupport: null,
+          revenueSupport: null,
+        };
+      }
+
+      const marketCap =
+        shareCount != null && shareCount > 0
+          ? point.close * shareCount
+          : null;
+      const enterpriseValue =
+        marketCap != null && (snapshot.debt != null || snapshot.cash != null)
+          ? marketCap + (snapshot.debt ?? 0) - (snapshot.cash ?? 0)
+          : null;
+      const bookValuePerShare =
+        snapshot.equity != null && shareCount != null && shareCount > 0
+          ? snapshot.equity / shareCount
+          : null;
+      const isNewSnapshot = previousSnapshotAt !== snapshot.availableAt;
+      previousSnapshotAt = snapshot.availableAt;
+
+      return {
+        ...point,
+        pe:
+          snapshot.eps != null && snapshot.eps > 0
+            ? point.close / snapshot.eps
+            : null,
+        evEbitda:
+          enterpriseValue != null &&
+          snapshot.ebitda != null &&
+          snapshot.ebitda > 0
+            ? enterpriseValue / snapshot.ebitda
+            : null,
+        priceToBook:
+          bookValuePerShare != null && bookValuePerShare > 0
+            ? point.close / bookValuePerShare
+            : null,
+        priceToSales:
+          marketCap != null &&
+          snapshot.revenue != null &&
+          snapshot.revenue > 0
+            ? marketCap / snapshot.revenue
+            : null,
+        epsSupport:
+          isNewSnapshot && snapshot.eps != null ? snapshot.eps : null,
+        ebitdaSupport:
+          isNewSnapshot && snapshot.ebitda != null
+            ? snapshot.ebitda / 10_000_000
+            : null,
+        bookValueSupport:
+          isNewSnapshot && bookValuePerShare != null
+            ? bookValuePerShare
+            : null,
+        revenueSupport:
+          isNewSnapshot && snapshot.revenue != null
+            ? snapshot.revenue / 10_000_000
+            : null,
+      };
+    });
+  }, [chartData, fundamentals?.marketCap, insights, quote?.regularMarketPrice]);
   const technicalData = computeTechnicalData(chartData);
   const latestTechnical = technicalData[technicalData.length - 1];
   const averageVolume = technicalData.length
@@ -484,6 +789,20 @@ export default function StockPage() {
   const rangePct = high52 > low52 ? ((price - low52) / (high52 - low52)) * 100 : 50;
   const historyPageCount = Math.ceil(historyTableTotal / HISTORY_PAGE_SIZE);
   const pageStart = historyPage * HISTORY_PAGE_SIZE;
+  const valuationConfig =
+    technicalChart === "price"
+      ? null
+      : VALUATION_CHART_CONFIG[technicalChart];
+  const valuationValues = valuationConfig
+    ? valuationChartData
+        .map((point) => point[valuationConfig.ratioKey])
+        .filter((value): value is number => value != null && Number.isFinite(value))
+    : [];
+  const medianValuation = median(valuationValues);
+  const moreChartValue =
+    technicalChart === "priceToBook" || technicalChart === "priceToSales"
+      ? technicalChart
+      : "more";
 
   return (
     <div className="stock-detail-page space-y-5 max-w-7xl">
@@ -680,38 +999,190 @@ export default function StockPage() {
       {activeTab === "Technicals" && technicalView === "Charts" && (
         <div className="space-y-4">
           <div className="rounded-lg border bg-card p-4">
-            <div className="flex items-center justify-between mb-4 flex-wrap gap-2">
-              <h2 className="font-semibold text-sm">{displaySymbol(rawSymbol)} — PRICE</h2>
-              <div className="flex gap-1">
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex gap-1 overflow-x-auto rounded-md border p-1" role="group" aria-label="Chart time range">
                 {PERIODS.map(p => (
                   <button key={p.value} onClick={() => setPeriod(p)}
-                    className={`px-2.5 py-1 rounded-md text-xs font-medium transition-colors ${
+                    aria-pressed={period.value === p.value}
+                    className={`whitespace-nowrap rounded px-2.5 py-1 text-xs font-medium transition-colors ${
                       period.value === p.value ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent hover:text-foreground"
                     }`}>{p.label}</button>
                 ))}
               </div>
+              <div className="flex max-w-full items-center gap-1 overflow-x-auto rounded-md border p-1" role="group" aria-label="Chart metric">
+                {([
+                  ["price", "Price"],
+                  ["pe", "PE Ratio"],
+                  ["evEbitda", "EV / EBITDA"],
+                ] as const).map(([value, label]) => (
+                  <button
+                    key={value}
+                    type="button"
+                    aria-pressed={technicalChart === value}
+                    onClick={() => setTechnicalChart(value)}
+                    className={`whitespace-nowrap rounded px-3 py-1.5 text-xs font-medium ${
+                      technicalChart === value
+                        ? "bg-primary/10 text-primary"
+                        : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+                <select
+                  aria-label="More chart metrics"
+                  value={moreChartValue}
+                  onChange={(event) => {
+                    if (isTechnicalChart(event.target.value)) {
+                      setTechnicalChart(event.target.value);
+                    }
+                  }}
+                  className="h-8 rounded border-0 bg-transparent px-2 text-xs font-medium text-muted-foreground focus:ring-0"
+                >
+                  <option value="more" disabled>
+                    More
+                  </option>
+                  <option value="priceToBook">Price / Book</option>
+                  <option value="priceToSales">Price / Sales</option>
+                </select>
+              </div>
             </div>
+            <h2 className="mb-3 text-sm font-semibold">
+              {displaySymbol(rawSymbol)} — {valuationConfig?.label ?? "PRICE"}
+            </h2>
             {historyLoading ? (
               <div className="h-52 animate-pulse bg-accent/40 rounded-lg" />
-            ) : (
-              <ResponsiveContainer width="100%" height={240}>
-                <ComposedChart data={chartData} margin={{ top: 4, right: 4, bottom: 0, left: 4 }}>
-                  <XAxis dataKey="date" tick={{ fontSize: 10, fill: "hsl(215,20%,55%)" }} interval="preserveStartEnd" tickLine={false} axisLine={false} />
+            ) : historyError ? (
+              <div role="alert" className="flex h-60 items-center justify-center rounded-md border border-dashed text-sm text-destructive">
+                Historical chart data is temporarily unavailable.
+              </div>
+            ) : chartData.length === 0 ? (
+              <div className="flex h-60 items-center justify-center rounded-md border border-dashed text-sm text-muted-foreground">
+                No historical prices are available for this period.
+              </div>
+            ) : technicalChart === "price" ? (
+              <ResponsiveContainer width="100%" height={300}>
+                <ComposedChart data={chartData} margin={{ top: 8, right: 12, bottom: 4, left: 4 }}>
+                  <XAxis
+                    dataKey="date"
+                    tickFormatter={formatChartDate}
+                    tick={{ fontSize: 10, fill: "hsl(215,20%,55%)" }}
+                    interval="preserveStartEnd"
+                    tickLine={false}
+                    axisLine={false}
+                  />
                   <YAxis yAxisId="price" domain={["auto", "auto"]} tick={{ fontSize: 10, fill: "hsl(215,20%,55%)" }} tickLine={false} axisLine={false}
                     tickFormatter={(v: number) => `₹${v.toFixed(0)}`} width={62} />
                   <YAxis yAxisId="volume" orientation="right" tick={{ fontSize: 9, fill: "hsl(215,20%,55%)" }} tickLine={false} axisLine={false}
                     tickFormatter={(v: number) => formatVolume(v)} width={45} />
-                  <Tooltip contentStyle={TOOLTIP_STYLE}
-                    formatter={(v: number, name: string) => name === "volume" ? [formatVolume(v), "Volume"] : [`₹${v.toFixed(2)}`, "Price"]} />
-                  <Bar yAxisId="volume" dataKey="volume" fill={lineColor} opacity={0.25} radius={[1, 1, 0, 0]} maxBarSize={8} />
-                  <Line yAxisId="price" type="monotone" dataKey="close" stroke={lineColor} strokeWidth={2} dot={false} activeDot={{ r: 3, fill: lineColor }} />
+                  <Tooltip
+                    contentStyle={TOOLTIP_STYLE}
+                    labelFormatter={(value) => formatChartLabel(String(value))}
+                    formatter={(value: number, name: string) =>
+                      name === "volume"
+                        ? [formatVolume(value), "Volume"]
+                        : [`₹${value.toFixed(2)}`, "Price"]
+                    }
+                  />
+                  <Legend />
+                  <Bar yAxisId="volume" dataKey="volume" name="Volume" fill="#a5b4fc" opacity={0.45} radius={[1, 1, 0, 0]} maxBarSize={10} />
+                  <Line yAxisId="price" type="monotone" dataKey="close" name="Price" stroke={lineColor} strokeWidth={2} dot={false} activeDot={{ r: 3, fill: lineColor }} />
                 </ComposedChart>
               </ResponsiveContainer>
+            ) : (
+              valuationValues.length === 0 || !valuationConfig ? (
+                <div className="flex h-60 items-center justify-center rounded-md border border-dashed p-6 text-center text-sm text-muted-foreground">
+                  Historical {valuationConfig?.label ?? "valuation"} data is unavailable for this period.
+                </div>
+              ) : (
+                <div>
+                  {medianValuation != null && (
+                    <p className="mb-2 text-right text-xs text-muted-foreground">
+                      Median {valuationConfig.label}: {medianValuation.toFixed(2)}x
+                    </p>
+                  )}
+                  <ResponsiveContainer width="100%" height={280}>
+                    <ComposedChart data={valuationChartData} margin={{ top: 8, right: 12, bottom: 4, left: 4 }}>
+                      <XAxis
+                        dataKey="date"
+                        tickFormatter={formatChartDate}
+                        tick={{ fontSize: 10, fill: "hsl(215,20%,55%)" }}
+                        interval="preserveStartEnd"
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <YAxis
+                        yAxisId="support"
+                        domain={["auto", "auto"]}
+                        tick={{ fontSize: 9, fill: "hsl(215,20%,55%)" }}
+                        tickFormatter={(value: number) =>
+                          valuationConfig.supportUnit === "crores"
+                            ? value.toLocaleString("en-IN", { maximumFractionDigits: 0 })
+                            : `₹${value.toFixed(0)}`
+                        }
+                        width={58}
+                      />
+                      <YAxis
+                        yAxisId="ratio"
+                        orientation="right"
+                        domain={["auto", "auto"]}
+                        tick={{ fontSize: 9, fill: "hsl(215,20%,55%)" }}
+                        tickFormatter={(value: number) => `${value.toFixed(0)}x`}
+                        width={42}
+                      />
+                      <Tooltip
+                        contentStyle={TOOLTIP_STYLE}
+                        labelFormatter={(value) => formatChartLabel(String(value))}
+                        formatter={(value, name) => [
+                          typeof value !== "number"
+                            ? "—"
+                            : name === valuationConfig.label
+                              ? `${value.toFixed(2)}x`
+                              : formatSupportValue(value, valuationConfig.supportUnit),
+                          String(name),
+                        ]}
+                      />
+                      <Legend />
+                      {medianValuation != null && (
+                        <ReferenceLine
+                          yAxisId="ratio"
+                          y={medianValuation}
+                          stroke="#a1a1aa"
+                          strokeDasharray="4 4"
+                          strokeOpacity={0.8}
+                        />
+                      )}
+                      <Bar
+                        yAxisId="support"
+                        dataKey={valuationConfig.supportKey}
+                        name={valuationConfig.supportLabel}
+                        fill="#a5b4fc"
+                        opacity={0.7}
+                        maxBarSize={28}
+                      />
+                      <Line
+                        yAxisId="ratio"
+                        type="monotone"
+                        dataKey={valuationConfig.ratioKey}
+                        name={valuationConfig.label}
+                        stroke="#6554ff"
+                        strokeWidth={2}
+                        dot={false}
+                        connectNulls
+                        activeDot={{ r: 3 }}
+                      />
+                    </ComposedChart>
+                  </ResponsiveContainer>
+                  <p className="mt-2 text-[10px] text-muted-foreground">
+                    Valuation ratios use reported financial data carried forward from its reporting date; EV estimates use reported cash/debt and estimated market capitalization.
+                  </p>
+                </div>
+              )
             )}
           </div>
 
           {/* RSI chart */}
-          {!historyLoading && chartData.length > 14 && (
+          {technicalChart === "price" && !historyLoading && chartData.length > 14 && (
             <div className="rounded-lg border bg-card p-4">
               <div className="flex items-center justify-between mb-2">
                 <h2 className="font-semibold text-sm">RSI (14)</h2>
@@ -727,7 +1198,7 @@ export default function StockPage() {
       )}
 
       {/* Technical dashboard */}
-      {activeTab === "Technicals" && technicalView === "Charts" && !historyLoading && technicalData.length > 0 && (
+      {activeTab === "Technicals" && technicalView === "Charts" && technicalChart === "price" && !historyLoading && technicalData.length > 0 && (
         <div className="space-y-4">
           <div className="flex items-center justify-between gap-3 flex-wrap">
             <div>

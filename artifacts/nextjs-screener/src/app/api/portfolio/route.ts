@@ -6,6 +6,8 @@ import { fetchMutualFundLatestNav } from "@/lib/mutual-funds";
 import { validatePortfolioInput } from "@/lib/portfolio-validation";
 import { readJsonBody, RequestBodyError } from "@/lib/request-body";
 import { getCurrentUserId } from "@/lib/current-user";
+import { ensureDefaultPortfolio } from "@/lib/portfolio-default";
+import { databaseFailure } from "@/lib/database-error";
 
 export async function GET(req: NextRequest) {
   if (!isDatabaseConfigured()) {
@@ -15,9 +17,11 @@ export async function GET(req: NextRequest) {
   if (ownerId == null) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
 
   try {
-    const rawPortfolioId = req.nextUrl.searchParams.get("portfolioId") ?? "1";
-    const portfolioId = Number(rawPortfolioId);
-    if (!/^[1-9]\d*$/.test(rawPortfolioId) || !Number.isSafeInteger(portfolioId)) {
+    const rawPortfolioId = req.nextUrl.searchParams.get("portfolioId");
+    const portfolioId = rawPortfolioId == null
+      ? await ensureDefaultPortfolio(ownerId)
+      : Number(rawPortfolioId);
+    if (rawPortfolioId != null && (!/^[1-9]\d*$/.test(rawPortfolioId) || !Number.isSafeInteger(portfolioId))) {
       return NextResponse.json({ error: "Invalid portfolioId" }, { status: 400 });
     }
     const holdings = await db
@@ -72,7 +76,7 @@ export async function GET(req: NextRequest) {
       let cagr: number | null = null;
       if (h.purchaseDate && currentValue != null && invested > 0) {
         const years = (Date.now() - new Date(h.purchaseDate).getTime()) / (365.25 * 24 * 3600 * 1000);
-        if (years > 0.01) cagr = (Math.pow(currentValue / invested, 1 / years) - 1) * 100;
+        if (years >= 30 / 365.25) cagr = (Math.pow(currentValue / invested, 1 / years) - 1) * 100;
       }
       return {
         ...h,
@@ -91,7 +95,8 @@ export async function GET(req: NextRequest) {
     return NextResponse.json(result);
   } catch (err) {
     console.error(err);
-    return NextResponse.json({ error: "Failed to fetch portfolio" }, { status: 500 });
+    const failure = databaseFailure(err, "Portfolio");
+    return NextResponse.json(failure, { status: failure.status });
   }
 }
 
@@ -111,7 +116,21 @@ export async function POST(req: NextRequest) {
       const message = error instanceof Error ? error.message : "Request body is invalid";
       return NextResponse.json({ error: message }, { status });
     }
-    const validation = validatePortfolioInput(body);
+    const defaultPortfolioId = await ensureDefaultPortfolio(ownerId);
+    const bodyWithPortfolio =
+      typeof body === "object" && body !== null && !Array.isArray(body) && !("portfolioId" in body)
+        ? { ...body, portfolioId: defaultPortfolioId }
+        : body;
+    if (
+      typeof bodyWithPortfolio !== "object" ||
+      bodyWithPortfolio === null ||
+      Array.isArray(bodyWithPortfolio) ||
+      typeof (bodyWithPortfolio as Record<string, unknown>).quantity !== "number" ||
+      typeof (bodyWithPortfolio as Record<string, unknown>).avgPrice !== "number"
+    ) {
+      return NextResponse.json({ error: "quantity and avgPrice must be JSON numbers" }, { status: 400 });
+    }
+    const validation = validatePortfolioInput(bodyWithPortfolio);
     if ("error" in validation) {
       return NextResponse.json({ error: validation.error }, { status: 400 });
     }
@@ -123,7 +142,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: "Portfolio not found" }, { status: 404 });
     }
     const inserted = await db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(73641202)`);
+      await tx.execute(sql`select pg_advisory_xact_lock(${ownerId}, ${validation.value.portfolioId})`);
       const [{ total }] = await tx
         .select({ total: count() })
         .from(portfolioTable)
@@ -141,6 +160,7 @@ export async function POST(req: NextRequest) {
     return NextResponse.json(inserted, { status: 201 });
   } catch (err) {
     console.error(err);
-    return NextResponse.json({ error: "Failed to add holding" }, { status: 500 });
+    const failure = databaseFailure(err, "Portfolio");
+    return NextResponse.json(failure, { status: failure.status });
   }
 }
