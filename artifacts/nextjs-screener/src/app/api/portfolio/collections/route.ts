@@ -1,22 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { db, eq, isDatabaseConfigured, sql } from "@workspace/db";
+import { count, db, eq, isDatabaseConfigured, sql } from "@workspace/db";
 import { portfolioGroupTable } from "@workspace/db/schema";
 import { readJsonBody, RequestBodyError } from "@/lib/request-body";
 import { getCurrentUserId } from "@/lib/current-user";
-
-async function ensureDefaultPortfolio(ownerId: number) {
-  await db.transaction(async (tx) => {
-    await tx.execute(sql`select pg_advisory_xact_lock(73641203)`);
-    const [existing] = await tx
-      .select({ id: portfolioGroupTable.id })
-      .from(portfolioGroupTable)
-      .where(eq(portfolioGroupTable.ownerId, ownerId))
-      .limit(1);
-    if (!existing) {
-      await tx.insert(portfolioGroupTable).values({ ownerId, name: "My Portfolio" });
-    }
-  });
-}
+import { ensureDefaultPortfolio } from "@/lib/portfolio-default";
+import { databaseFailure } from "@/lib/database-error";
 
 export async function GET() {
   if (!isDatabaseConfigured()) {
@@ -32,7 +20,8 @@ export async function GET() {
     return NextResponse.json(portfolios);
   } catch (error) {
     console.error("Portfolio list failed", error);
-    return NextResponse.json({ error: "Failed to fetch portfolios" }, { status: 500 });
+    const failure = databaseFailure(error, "Portfolio sections");
+    return NextResponse.json(failure, { status: failure.status });
   }
 }
 
@@ -59,10 +48,21 @@ export async function POST(req: NextRequest) {
     if (!name || name.length > 60) {
       return NextResponse.json({ error: "Portfolio name must be between 1 and 60 characters" }, { status: 400 });
     }
-    const [portfolio] = await db
-      .insert(portfolioGroupTable)
-      .values({ ownerId, name })
-      .returning();
+    const [portfolio] = await db.transaction(async (tx) => {
+      await tx.execute(sql`select pg_advisory_xact_lock(${ownerId}, 73641203)`);
+      const [{ total }] = await tx
+        .select({ total: count() })
+        .from(portfolioGroupTable)
+        .where(eq(portfolioGroupTable.ownerId, ownerId));
+      if (total >= 20) return [];
+      return tx
+        .insert(portfolioGroupTable)
+        .values({ ownerId, name })
+        .returning();
+    });
+    if (!portfolio) {
+      return NextResponse.json({ error: "Portfolio collection limit reached" }, { status: 409 });
+    }
     return NextResponse.json(portfolio, { status: 201 });
   } catch (error) {
     console.error("Portfolio creation failed", error);

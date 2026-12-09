@@ -12,6 +12,9 @@ const authConfig: NextAuthConfig = {
     },
     async session({ session, token }) {
       if (session.user && token.sub) session.user.id = token.sub;
+      if (typeof token.iat === "number") {
+        (session as typeof session & { issuedAt: number }).issuedAt = token.iat;
+      }
       return session;
     },
   },

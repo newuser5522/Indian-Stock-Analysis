@@ -87,13 +87,21 @@ export function relativeStrengthIndex(
   let averageGain = gain / period;
   let averageLoss = loss / period;
   result[period] =
-    averageLoss === 0 ? 100 : 100 - 100 / (1 + averageGain / averageLoss);
+    averageGain === 0 && averageLoss === 0
+      ? 50
+      : averageLoss === 0
+        ? 100
+        : 100 - 100 / (1 + averageGain / averageLoss);
   for (let index = period + 1; index < values.length; index++) {
     const change = values[index] - values[index - 1];
     averageGain = (averageGain * (period - 1) + Math.max(change, 0)) / period;
     averageLoss = (averageLoss * (period - 1) + Math.max(-change, 0)) / period;
     result[index] =
-      averageLoss === 0 ? 100 : 100 - 100 / (1 + averageGain / averageLoss);
+      averageGain === 0 && averageLoss === 0
+        ? 50
+        : averageLoss === 0
+          ? 100
+          : 100 - 100 / (1 + averageGain / averageLoss);
   }
   return result;
 }

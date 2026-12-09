@@ -88,6 +88,7 @@ export interface StockInsights {
   annual: FinancialSeriesPoint[];
   quarterly: FinancialSeriesPoint[];
   metrics: {
+    pe?: number;
     faceValue?: number;
     sharesOutstanding?: number;
     deliveryPct?: number;
@@ -692,6 +693,16 @@ function FundamentalCards({
         label="P/E (TTM)"
         value={formatRatio(fundamentals?.trailingPE)}
       />
+      <MetricCard label="P/E Ratio" value={formatRatio(m.pe)} />
+      <MetricCard label="Book Value" value={formatPrice(m.bookValue)} />
+      <MetricCard
+        label="Face Value"
+        value={m.faceValue != null ? formatPrice(m.faceValue) : "—"}
+      />
+      <MetricCard
+        label="Delivery"
+        value={m.deliveryPct != null ? formatPercent(m.deliveryPct) : "—"}
+      />
       <MetricCard
         label="P/E (Forward)"
         value={formatRatio(fundamentals?.forwardPE)}
@@ -777,11 +788,6 @@ function FundamentalCards({
             : "—"
         }
       />
-      <MetricCard label="Book Value" value={formatPrice(m.bookValue)} />
-      <MetricCard
-        label="Face Value"
-        value={m.faceValue != null ? formatPrice(m.faceValue) : "—"}
-      />
       <MetricCard
         label="Market Cap / Sales"
         value={formatRatio(m.marketCapToSales)}
@@ -807,10 +813,6 @@ function FundamentalCards({
       <MetricCard
         label="Payable Days"
         value={m.payableDays != null ? `${m.payableDays.toFixed(0)} days` : "—"}
-      />
-      <MetricCard
-        label="Delivery"
-        value={m.deliveryPct != null ? formatPercent(m.deliveryPct) : "—"}
       />
     </div>
   );
@@ -1277,6 +1279,7 @@ function RatiosPanel({
           label="P/E (TTM)"
           value={formatRatio(fundamentals?.trailingPE)}
         />
+        <MetricCard label="P/E Ratio" value={formatRatio(metrics.pe)} />
         <MetricCard
           label="Price / Book"
           value={formatRatio(fundamentals?.priceToBook)}

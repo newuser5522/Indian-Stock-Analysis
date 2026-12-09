@@ -2,7 +2,7 @@
 
 import { Fragment, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronRight, RotateCcw } from "lucide-react";
 import Link from "next/link";
 import { apiUrl } from "@/lib/api-url";
 import { changeColor } from "@/lib/format";
@@ -65,6 +65,10 @@ interface IndustryRrgPoint {
   quadrant: "Leading" | "Weakening" | "Lagging" | "Improving" | null;
 }
 
+interface SectorRotationPoint {
+  sector: string;
+  quadrant: "Leading" | "Weakening" | "Lagging" | "Improving";
+}
 
 interface IndustryHeatmap {
   industries: {
@@ -122,6 +126,15 @@ export default function IndustryRotationPage() {
     staleTime: 15 * 60 * 1000,
   });
 
+  const { data: sectorRrg = [] } = useQuery<SectorRotationPoint[]>({
+    queryKey: ["market", "sector-performance"],
+    queryFn: async () => {
+      const response = await fetch(apiUrl("/market/sector-performance"));
+      if (!response.ok) throw new Error("Sector rotation request failed");
+      return response.json();
+    },
+    staleTime: 10 * 60 * 1000,
+  });
 
   const {
     data: heatmap,
@@ -197,6 +210,23 @@ export default function IndustryRotationPage() {
         </TabsList>
 
         <TabsContent value="chart" className="mt-0">
+          {sectorRrg.some((sector) => sector.quadrant === "Weakening" || sector.quadrant === "Improving") && (
+            <Card className="mb-4 border-amber-500/30 p-4">
+              <h3 className="mb-3 flex items-center gap-2 text-sm font-semibold">
+                <AlertTriangle className="h-4 w-4 text-amber-500" />
+                Sector quadrant shifts
+              </h3>
+              <div className="flex flex-wrap gap-2">
+                {sectorRrg
+                  .filter((sector) => sector.quadrant === "Weakening" || sector.quadrant === "Improving")
+                  .map((sector) => (
+                    <span key={sector.sector} className={`rounded-full px-3 py-1 text-xs font-semibold ${QUADRANT_COLORS[sector.quadrant] === "#f59e0b" ? "bg-amber-500/10 text-amber-500" : "bg-cyan-500/10 text-cyan-500"}`}>
+                      {sector.sector} · {sector.quadrant}
+                    </span>
+                  ))}
+              </div>
+            </Card>
+          )}
           <Card className="p-4">
             <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
               {QUADRANTS.map((quadrant) => {

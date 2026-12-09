@@ -5,6 +5,7 @@ import { db, eq, isDatabaseConfigured } from "@workspace/db";
 import { passwordResetTokensTable, usersTable } from "@workspace/db/schema";
 import { sendPasswordResetEmail } from "@/lib/email";
 import { readJsonBody, RequestBodyError } from "@/lib/request-body";
+import { checkRateLimit } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   if (!isDatabaseConfigured()) {
@@ -30,6 +31,10 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const emailLimit = await checkRateLimit(`forgot-email:${email}`, 3, 3600);
+    if (emailLimit.configured && !emailLimit.success) {
+      return NextResponse.json({ message: "If an account exists for that email, a reset link has been sent." });
+    }
     const [user] = await db.select({ id: usersTable.id, email: usersTable.email }).from(usersTable).where(eq(usersTable.email, email)).limit(1);
     if (user) {
       const token = randomBytes(32).toString("base64url");

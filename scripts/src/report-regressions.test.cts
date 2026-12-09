@@ -23,6 +23,15 @@ import {
   normalizeVisibleCloses,
 } from "../../artifacts/nextjs-screener/src/lib/chart-comparison";
 import { isStockAlertTriggered } from "../../artifacts/nextjs-screener/src/lib/stock-alerts";
+import { csvRecords, parseCsv } from "../../artifacts/nextjs-screener/src/lib/csv";
+import {
+  combinePortfolioPosition,
+  calculatePositionMetrics,
+  findPurchaseMarkerIndex,
+  normalizePositionExchange,
+  normalizePositionSymbol,
+  positionHoldingMatches,
+} from "../../artifacts/nextjs-screener/src/lib/portfolio-position";
 
 function stock(overrides: Partial<StockRow> = {}): StockRow {
   return {
@@ -45,6 +54,72 @@ function stock(overrides: Partial<StockRow> = {}): StockRow {
     ...overrides,
   };
 }
+
+test("portfolio position normalizes symbols and combines weighted buys", () => {
+  assert.equal(normalizePositionExchange("nse"), "NSE");
+  assert.equal(normalizePositionExchange("BSE"), "BSE");
+  assert.equal(normalizePositionExchange("MF"), null);
+  assert.equal(normalizePositionSymbol("RELIANCE", "NSE"), "RELIANCE.NS");
+  assert.equal(normalizePositionSymbol("reliance.ns", "NSE"), "RELIANCE.NS");
+  assert.equal(normalizePositionSymbol("RELIANCE.BO", "BSE"), "RELIANCE.BO");
+
+  const position = combinePortfolioPosition("RELIANCE.NS", "NSE", [
+    {
+      id: 1,
+      portfolioId: 10,
+      portfolioName: "Long-term",
+      quantity: 10,
+      avgPrice: 2900,
+      purchaseDate: "2026-03-12",
+      notes: null,
+    },
+    {
+      id: 2,
+      portfolioId: 11,
+      portfolioName: "Trading",
+      quantity: 25,
+      avgPrice: 2940,
+      purchaseDate: null,
+      notes: null,
+    },
+  ]);
+  assert.ok(position);
+  assert.equal(position.quantity, 35);
+  assert.ok(Math.abs(position.averagePrice - 2928.5714285714284) < 1e-9);
+  assert.equal(position.buys.length, 2);
+});
+
+test("portfolio position matching, P&L, markers, and exchange rules", () => {
+  assert.equal(positionHoldingMatches("RELIANCE.NS", "NSE", "RELIANCE", "NSE"), true);
+  assert.equal(positionHoldingMatches("RELIANCE.NS", "NSE", "RELIANCE.NS", "NSE"), true);
+  assert.equal(positionHoldingMatches("RELIANCE.NS", "NSE", "RELIANCE.BO", "BSE"), false);
+  assert.equal(positionHoldingMatches("RELIANCE.NS", "NSE", "101", "MF"), false);
+
+  const position = combinePortfolioPosition("RELIANCE.NS", "NSE", [{
+    id: 1,
+    portfolioId: 10,
+    portfolioName: "Long-term",
+    quantity: 25,
+    avgPrice: 2940,
+    purchaseDate: "2026-03-12",
+    notes: null,
+  }]);
+  assert.ok(position);
+  const metrics = calculatePositionMetrics(position, 3005);
+  assert.ok(metrics.pnl != null && Math.abs(metrics.pnl - 1625) < 1e-9);
+  assert.ok(metrics.pnlPct != null && Math.abs(metrics.pnlPct - (3005 / 2940 - 1) * 100) < 1e-9);
+  assert.deepEqual(calculatePositionMetrics(position, null), { pnl: null, pnlPct: null });
+
+  const timestamps = [
+    Date.UTC(2026, 2, 6) / 1000,
+    Date.UTC(2026, 2, 9) / 1000,
+    Date.UTC(2026, 2, 10) / 1000,
+  ];
+  assert.equal(findPurchaseMarkerIndex(timestamps, "2026-03-08", 0, 2), 1);
+  assert.equal(findPurchaseMarkerIndex(timestamps, "2026-03-01", 1, 2), null);
+  assert.equal(findPurchaseMarkerIndex(timestamps, "2026-03-12", 0, 2), null);
+  assert.equal(findPurchaseMarkerIndex(timestamps, null, 0, 2), null);
+});
 
 test("query screener honors AND precedence and parentheses", () => {
   const rows = [
@@ -118,6 +193,18 @@ test("portfolio validation bounds numeric values and rejects future purchase dat
   assert.ok("error" in validatePortfolioInput({ ...valid, portfolioId: 0 }));
 });
 
+test("CSV import parser handles quoted commas, escaped quotes, and missing cells", () => {
+  assert.deepEqual(parseCsv('symbol,name\r\nABC,"Alpha, Inc."\r\nXYZ,"He said ""buy"""'), [
+    ["symbol", "name"],
+    ["ABC", "Alpha, Inc."],
+    ["XYZ", 'He said "buy"'],
+  ]);
+  assert.deepEqual(csvRecords("\uFEFFSymbol,Average Price\nABC,12.5\n"), [
+    { symbol: "ABC", average_price: "12.5" },
+  ]);
+  assert.throws(() => parseCsv('symbol,name\nABC,"unclosed'));
+});
+
 test("portfolio CAGR handles dated cash flows and requires complete purchase dates", () => {
   const cagr = calculatePortfolioCagr(
     [{ invested: 100, currentValue: 121, purchaseDate: "2020-01-01" }],
@@ -128,6 +215,13 @@ test("portfolio CAGR handles dated cash flows and requires complete purchase dat
     calculatePortfolioCagr(
       [{ invested: 100, currentValue: 110, purchaseDate: null }],
       new Date("2022-01-01T00:00:00.000Z"),
+    ),
+    null,
+  );
+  assert.equal(
+    calculatePortfolioCagr(
+      [{ invested: 100, currentValue: 105, purchaseDate: "2024-01-28" }],
+      new Date("2024-02-01T00:00:00.000Z"),
     ),
     null,
   );
@@ -151,6 +245,7 @@ test("shareholding parses reported percentages and compares adjacent quarters in
 });
 
 test("RSI uses Wilder smoothing and MACD histogram is MACD minus its signal line", () => {
+  assert.equal(relativeStrengthIndex(Array(30).fill(100))[14], 50);
   const closes = Array.from({ length: 45 }, (_, index) =>
     100 + index * 0.7 + Math.sin(index * 0.8) * 2,
   );

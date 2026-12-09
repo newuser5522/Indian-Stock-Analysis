@@ -30,6 +30,12 @@ export function getWatchlistDatabaseError(error: unknown): {
       status: 503,
     };
   }
+  if (code === "42703" || code === "42804" || code === "23503") {
+    return {
+      error: "Watchlist database schema is out of date. Run `pnpm --filter @workspace/db push`.",
+      status: 503,
+    };
+  }
   if (code && CONNECTION_ERROR_CODES.has(code)) {
     return {
       error: "Unable to connect to the configured PostgreSQL database. Check DATABASE_URL and start the database on its configured host and port.",

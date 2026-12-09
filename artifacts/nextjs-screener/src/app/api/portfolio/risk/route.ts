@@ -10,6 +10,7 @@ import {
 import { fetchMutualFundHistory, fetchMutualFundLatestNav } from "@/lib/mutual-funds";
 import { buildPortfolioRisk } from "@/lib/portfolio-risk";
 import { getCurrentUserId } from "@/lib/current-user";
+import { ensureDefaultPortfolio } from "@/lib/portfolio-default";
 
 export const dynamic = "force-dynamic";
 
@@ -74,9 +75,11 @@ export async function GET(req: NextRequest) {
   if (ownerId == null) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
 
   try {
-    const rawPortfolioId = req.nextUrl.searchParams.get("portfolioId") ?? "1";
-    const portfolioId = Number(rawPortfolioId);
-    if (!/^[1-9]\d*$/.test(rawPortfolioId) || !Number.isSafeInteger(portfolioId)) {
+    const rawPortfolioId = req.nextUrl.searchParams.get("portfolioId");
+    const portfolioId = rawPortfolioId == null
+      ? await ensureDefaultPortfolio(ownerId)
+      : Number(rawPortfolioId);
+    if (rawPortfolioId != null && (!/^[1-9]\d*$/.test(rawPortfolioId) || !Number.isSafeInteger(portfolioId))) {
       return NextResponse.json({ error: "Invalid portfolioId" }, { status: 400 });
     }
     const holdings = await db

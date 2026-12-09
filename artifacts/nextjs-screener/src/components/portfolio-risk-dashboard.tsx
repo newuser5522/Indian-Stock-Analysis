@@ -515,9 +515,9 @@ export default function PortfolioRiskDashboard({
           </span>
         </div>
         <div className="grid grid-cols-2 gap-y-4 p-4 sm:grid-cols-3 sm:gap-y-5 sm:px-5 lg:grid-cols-6">
-          <Metric label="Historical VaR" value={metrics.historicalVaR95Pct == null ? "Unavailable" : `${number(metrics.historicalVaR95Pct, 2)}%`} helper="Loss threshold, 95% of observed days" tone="risk" />
+          <Metric label="Historical VaR" value={metrics.historicalVaR95Pct == null ? "Unavailable" : `${number(metrics.historicalVaR95Pct * 100, 2)}%`} helper="Loss threshold, 95% of observed days" tone="risk" />
           <Metric label="95% VaR (₹)" value={currency(metrics.historicalVaR95Value)} helper="On risk-covered value" tone="risk" />
-          <Metric label="Expected shortfall" value={metrics.expectedShortfall95Pct == null ? "Unavailable" : `${number(metrics.expectedShortfall95Pct, 2)}%`} helper="Average loss beyond VaR" tone="risk" />
+          <Metric label="Expected shortfall" value={metrics.expectedShortfall95Pct == null ? "Unavailable" : `${number(metrics.expectedShortfall95Pct * 100, 2)}%`} helper="Average loss beyond VaR" tone="risk" />
           <Metric label="Expected shortfall (₹)" value={currency(metrics.expectedShortfall95Value)} helper="Average tail-loss amount" tone="risk" />
           <Metric label="Annualized volatility" value={metrics.annualizedVolatilityPct == null ? "Unavailable" : `${number(metrics.annualizedVolatilityPct, 2)}%`} helper="Historical daily variation" tone="warm" />
           <Metric label="Maximum drawdown" value={metrics.maxDrawdownPct == null ? "Unavailable" : `${number(metrics.maxDrawdownPct, 2)}%`} helper="Largest peak-to-trough decline" tone="risk" />

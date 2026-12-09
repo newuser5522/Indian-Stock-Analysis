@@ -67,3 +67,21 @@ export async function checkRateLimit(
   const result = await limiter.limit(key);
   return { configured: true, success: result.success, reset: result.reset };
 }
+
+export async function revokeSessionsForUser(userId: string): Promise<boolean> {
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return false;
+  const redis = new Redis({ url, token });
+  await redis.set(`fintrack:session-revoked:${userId}`, Date.now());
+  return true;
+}
+
+export async function isSessionRevoked(userId: string, issuedAtSeconds: number): Promise<boolean> {
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return false;
+  const redis = new Redis({ url, token });
+  const revokedAt = await redis.get<number>(`fintrack:session-revoked:${userId}`);
+  return revokedAt != null && issuedAtSeconds * 1000 < Number(revokedAt);
+}

@@ -4,6 +4,7 @@ import { portfolioTable } from "@workspace/db/schema";
 import { cache } from "@/lib/cache";
 import { fetchStockNews } from "@/lib/yahoo-finance";
 import { getCurrentUserId } from "@/lib/current-user";
+import { ensureDefaultPortfolio } from "@/lib/portfolio-default";
 
 const NEWS_SYMBOL_LIMIT = 40;
 const NEWS_CONCURRENCY = 4;
@@ -14,9 +15,11 @@ export async function GET(req: NextRequest) {
   }
   const ownerId = await getCurrentUserId();
   if (ownerId == null) return NextResponse.json({ error: "Authentication required" }, { status: 401 });
-  const rawPortfolioId = req.nextUrl.searchParams.get("portfolioId") ?? "1";
-  const portfolioId = Number(rawPortfolioId);
-  if (!/^[1-9]\d*$/.test(rawPortfolioId) || !Number.isSafeInteger(portfolioId)) {
+  const rawPortfolioId = req.nextUrl.searchParams.get("portfolioId");
+  const portfolioId = rawPortfolioId == null
+    ? await ensureDefaultPortfolio(ownerId)
+    : Number(rawPortfolioId);
+  if (rawPortfolioId != null && (!/^[1-9]\d*$/.test(rawPortfolioId) || !Number.isSafeInteger(portfolioId))) {
     return NextResponse.json({ error: "Invalid portfolioId" }, { status: 400 });
   }
 

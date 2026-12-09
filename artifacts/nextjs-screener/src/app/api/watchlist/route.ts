@@ -112,7 +112,7 @@ export async function POST(req: NextRequest) {
     }
 
     const outcome = await db.transaction(async (tx) => {
-      await tx.execute(sql`select pg_advisory_xact_lock(73641201)`);
+      await tx.execute(sql`select pg_advisory_xact_lock(${ownerId}, 73641201)`);
       const [existing] = await tx
         .select({ id: watchlistTable.id })
         .from(watchlistTable)

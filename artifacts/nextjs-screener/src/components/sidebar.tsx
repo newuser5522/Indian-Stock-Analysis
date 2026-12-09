@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   BarChart3, TrendingUp, Search, Star, Menu, X, ChevronRight,
   Briefcase, Globe2, Newspaper, Zap, CalendarDays, Bell,
@@ -111,6 +111,32 @@ function NavItem({
 export function Sidebar() {
   const pathname = usePathname();
   const [open, setOpen] = useState(false);
+  const [isAdmin, setIsAdmin] = useState(false);
+  useEffect(() => {
+    const controller = new AbortController();
+    void fetch("/api/account/me", { signal: controller.signal })
+      .then(async (response) => {
+        if (!response.ok) return;
+        const body: unknown = await response.json();
+        if (
+          typeof body === "object" &&
+          body !== null &&
+          "isAdmin" in body &&
+          body.isAdmin === true
+        ) {
+          setIsAdmin(true);
+        }
+      })
+      .catch((error: unknown) => {
+        if (!(error instanceof DOMException && error.name === "AbortError")) {
+          console.error("Could not check admin navigation access", error);
+        }
+      });
+    return () => controller.abort();
+  }, []);
+  const navGroups = isAdmin
+    ? [...NAV_GROUPS, { label: "Administration", items: [{ href: "/admin", label: "User Management", icon: Users }] }]
+    : NAV_GROUPS;
 
   return (
     <>
@@ -137,7 +163,12 @@ export function Sidebar() {
         )}
       >
         {/* Logo */}
-        <div className="flex items-center gap-2.5 px-4 h-14 border-b border-sidebar-border shrink-0">
+        <Link
+          href="/"
+          onClick={() => setOpen(false)}
+          aria-label="FinTrack home"
+          className="flex items-center gap-2.5 px-4 h-14 border-b border-sidebar-border shrink-0 hover:bg-sidebar-accent/50"
+        >
           <div className="flex h-7 w-7 items-center justify-center rounded-md bg-sidebar-primary/10">
             <BarChart3 className="h-4 w-4 text-sidebar-primary" />
           </div>
@@ -145,11 +176,11 @@ export function Sidebar() {
             <div className="text-sm font-bold tracking-tight text-sidebar-foreground">FinTrack</div>
             <div className="text-[10px] text-muted-foreground leading-none">Indian Stock Analytics</div>
           </div>
-        </div>
+        </Link>
 
         {/* Nav */}
         <nav className="flex-1 overflow-y-auto py-3 px-2 space-y-3">
-          {NAV_GROUPS.map(group => (
+          {navGroups.map(group => (
             <div key={group.label}>
               <p className="px-2 pb-1 text-[10px] font-semibold uppercase tracking-widest text-muted-foreground/60">
                 {group.label}

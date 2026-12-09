@@ -182,6 +182,7 @@ type Region = (typeof REGIONS)[number];
 
 export default function MarketPage() {
   const [globalRegion, setGlobalRegion] = useState<Region>("US");
+  const [equityExchange, setEquityExchange] = useState<"NSE" | "BSE">("NSE");
 
   const { data: indices, isLoading: indicesLoading, isError: indicesError } = useQuery<Quote[]>({
     queryKey: ["market", "overview"],
@@ -193,27 +194,27 @@ export default function MarketPage() {
   });
 
   const { data: gainers, isLoading: gainersLoading, isError: gainersError } = useQuery<Quote[]>({
-    queryKey: ["market", "top-gainers"],
+    queryKey: ["market", "top-gainers", equityExchange],
     queryFn: async () => {
-      const response = await fetch(apiUrl("/market/top-gainers"));
+      const response = await fetch(apiUrl(`/market/top-gainers?exchange=${equityExchange}`));
       if (!response.ok) throw new Error("Top gainers request failed");
       return response.json();
     },
   });
 
   const { data: losers, isLoading: losersLoading, isError: losersError } = useQuery<Quote[]>({
-    queryKey: ["market", "top-losers"],
+    queryKey: ["market", "top-losers", equityExchange],
     queryFn: async () => {
-      const response = await fetch(apiUrl("/market/top-losers"));
+      const response = await fetch(apiUrl(`/market/top-losers?exchange=${equityExchange}`));
       if (!response.ok) throw new Error("Top losers request failed");
       return response.json();
     },
   });
 
   const { data: active, isLoading: activeLoading, isError: activeError } = useQuery<Quote[]>({
-    queryKey: ["market", "most-active"],
+    queryKey: ["market", "most-active", equityExchange],
     queryFn: async () => {
-      const response = await fetch(apiUrl("/market/most-active"));
+      const response = await fetch(apiUrl(`/market/most-active?exchange=${equityExchange}`));
       if (!response.ok) throw new Error("Most-active stocks request failed");
       return response.json();
     },
@@ -339,10 +340,28 @@ export default function MarketPage() {
         </div>
 
         {/* Top movers */}
-        <div className="lg:col-span-2 grid gap-4 md:grid-cols-3">
+        <div className="lg:col-span-2 space-y-3">
+          <div className="flex items-center justify-between gap-3">
+            <h2 className="text-sm font-semibold">Equity movers</h2>
+            <div className="inline-flex rounded-md border p-1" aria-label="Equity exchange">
+              {(["NSE", "BSE"] as const).map((exchange) => (
+                <button
+                  key={exchange}
+                  type="button"
+                  aria-pressed={equityExchange === exchange}
+                  onClick={() => setEquityExchange(exchange)}
+                  className={`rounded px-3 py-1 text-xs font-medium ${equityExchange === exchange ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:bg-accent"}`}
+                >
+                  {exchange}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid gap-4 md:grid-cols-3">
           <MoverSection title="Top Gainers" icon={TrendingUp} iconClass="text-green-500" data={gainers} isLoading={gainersLoading} isError={gainersError} />
           <MoverSection title="Top Losers" icon={TrendingDown} iconClass="text-red-500" data={losers} isLoading={losersLoading} isError={losersError} />
           <MoverSection title="Most Active" icon={Activity} iconClass="text-primary" data={active} isLoading={activeLoading} isError={activeError} />
+          </div>
         </div>
       </div>
     </div>

@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useMemo, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { ArrowDown, ArrowUp, Globe2, AlertTriangle, ChevronDown, ChevronRight } from "lucide-react";
+import { ArrowDown, ArrowUp, Globe2, ChevronDown, ChevronRight } from "lucide-react";
 import Link from "next/link";
 import { apiUrl } from "@/lib/api-url";
 import { formatPrice, formatChangePercent, changeColor } from "@/lib/format";
@@ -68,13 +68,6 @@ interface HeatmapData {
   unclassifiedCount: number;
   industries: HeatmapIndustry[];
 }
-
-const QUADRANT_BG: Record<string, string> = {
-  Leading: "bg-green-500/10 text-green-500",
-  Weakening: "bg-amber-500/10 text-amber-500",
-  Lagging: "bg-red-500/10 text-red-500",
-  Improving: "bg-cyan-500/10 text-cyan-500",
-};
 
 const TABS = ["Heatmap", "Industry Matrix", "Sector Performance", "Indices"] as const;
 type Tab = (typeof TABS)[number];
@@ -315,9 +308,6 @@ export default function SectorsPage() {
     staleTime: 15 * 60 * 1000,
   });
 
-  const quadrantShifts = performance.filter(s =>
-    s.quadrant === "Weakening" || s.quadrant === "Improving"
-  );
   const industryRrgPoints = industryRrg.filter(
     (point): point is IndustryRrgPoint & { rsRatio: number; rsMomentum: number; quadrant: NonNullable<IndustryRrgPoint["quadrant"]> } =>
       point.rsRatio != null && point.rsMomentum != null && point.quadrant != null,
@@ -441,14 +431,6 @@ export default function SectorsPage() {
         </h1>
         <p className="text-sm text-muted-foreground mt-0.5">Sector indices, heatmap, and rotation analysis</p>
       </div>
-
-      {/* Quadrant shifts alert */}
-      {quadrantShifts.length > 0 && (
-        <div className="rounded-lg border border-amber-500/30 bg-amber-500/5 px-4 py-2.5 flex items-center gap-2">
-          <AlertTriangle className="h-4 w-4 text-amber-500 shrink-0" />
-          <span className="text-sm text-amber-400 font-medium">{quadrantShifts.length} sector quadrant shifts detected</span>
-        </div>
-      )}
 
       {/* Tab bar */}
       <div className="flex gap-1 flex-wrap">
@@ -792,28 +774,6 @@ export default function SectorsPage() {
             )}
           </section>
 
-          {/* Quadrant shifts */}
-          {quadrantShifts.length > 0 && (
-            <div className="rounded-lg border bg-card p-4">
-              <h3 className="font-semibold text-sm mb-3 flex items-center gap-2">
-                <AlertTriangle className="h-4 w-4 text-amber-500" />
-                Quadrant Shifts
-              </h3>
-              <div className="space-y-2">
-                {quadrantShifts.map(s => (
-                  <div key={s.sector} className="flex items-center justify-between py-2 border-b last:border-0">
-                    <div>
-                      <div className="font-semibold text-sm">{s.sector}</div>
-                      <div className="text-xs text-muted-foreground">Sector shifted quadrant this period</div>
-                    </div>
-                    <span className={`rounded-full px-3 py-1 text-xs font-bold ${QUADRANT_BG[s.quadrant]}`}>
-                      {s.quadrant}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
         </div>
       )}
 

@@ -5,6 +5,7 @@ import { db, isDatabaseConfigured } from "@workspace/db";
 import { passwordResetTokensTable, usersTable } from "@workspace/db/schema";
 import { hashPassword, validatePassword } from "@/lib/account-password";
 import { readJsonBody, RequestBodyError } from "@/lib/request-body";
+import { revokeSessionsForUser } from "@/lib/rate-limit";
 
 export async function POST(req: NextRequest) {
   if (!isDatabaseConfigured()) {
@@ -40,7 +41,7 @@ export async function POST(req: NextRequest) {
         ))
         .for("update")
         .limit(1);
-      if (!reset) return false;
+      if (!reset) return null;
       await tx.update(usersTable)
         .set({ passwordHash: hashPassword(password) })
         .where(eq(usersTable.id, reset.userId));
@@ -50,9 +51,10 @@ export async function POST(req: NextRequest) {
           eq(passwordResetTokensTable.userId, reset.userId),
           isNull(passwordResetTokensTable.usedAt),
         ));
-      return true;
+      return reset.userId;
     });
-    if (!changed) return NextResponse.json({ error: "Reset link is invalid or expired" }, { status: 400 });
+    if (typeof changed !== "number") return NextResponse.json({ error: "Reset link is invalid or expired" }, { status: 400 });
+    await revokeSessionsForUser(String(changed));
     return NextResponse.json({ message: "Password has been reset. You can now sign in." });
   } catch (error) {
     console.error("Password reset failed", error);
