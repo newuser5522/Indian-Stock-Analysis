@@ -15,6 +15,14 @@ export function isPublicAccountApiRoute(pathname: string): boolean {
   return pathname.startsWith("/api/auth/") || PUBLIC_ACCOUNT_API_ROUTES.has(pathname);
 }
 
+export function isSupportedPublicApiMutationContentType(pathname: string, contentType: string): boolean {
+  const mediaType = contentType.split(";", 1)[0]?.trim().toLowerCase();
+  return mediaType === "application/json" || (
+    pathname.startsWith("/api/auth/") &&
+    mediaType === "application/x-www-form-urlencoded"
+  );
+}
+
 export function isPublicPageRoute(pathname: string): boolean {
   return PUBLIC_PAGE_ROUTES.has(pathname);
 }

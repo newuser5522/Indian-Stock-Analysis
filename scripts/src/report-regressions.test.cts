@@ -20,6 +20,7 @@ import { computeStockTechnicalData } from "../../artifacts/nextjs-screener/src/l
 import {
   isPublicAccountApiRoute,
   isPublicPageRoute,
+  isSupportedPublicApiMutationContentType,
   requiresSessionRevocationCheck,
 } from "../../artifacts/nextjs-screener/src/lib/auth-route-policy";
 import {
@@ -577,6 +578,35 @@ test("session revocation applies to protected pages and APIs only", () => {
   assert.equal(isPublicPageRoute("/reset-password"), true);
   assert.equal(isPublicAccountApiRoute("/api/auth/session"), true);
   assert.equal(isPublicAccountApiRoute("/api/account/reset-password"), true);
+});
+
+test("Auth.js accepts form-encoded mutations while account APIs remain JSON-only", () => {
+  assert.equal(
+    isSupportedPublicApiMutationContentType(
+      "/api/auth/callback/credentials",
+      "application/x-www-form-urlencoded",
+    ),
+    true,
+  );
+  assert.equal(
+    isSupportedPublicApiMutationContentType(
+      "/api/auth/callback/credentials",
+      "application/x-www-form-urlencoded; charset=UTF-8",
+    ),
+    true,
+  );
+  assert.equal(
+    isSupportedPublicApiMutationContentType("/api/auth/callback/credentials", "text/plain"),
+    false,
+  );
+  assert.equal(
+    isSupportedPublicApiMutationContentType("/api/account/signup", "application/x-www-form-urlencoded"),
+    false,
+  );
+  assert.equal(
+    isSupportedPublicApiMutationContentType("/api/account/signup", "application/json; charset=utf-8"),
+    true,
+  );
 });
 
 test("Yahoo authentication sessions expire, refresh, and coalesce concurrent loads", async () => {
