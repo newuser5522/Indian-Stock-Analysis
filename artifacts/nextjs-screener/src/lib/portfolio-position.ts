@@ -23,6 +23,10 @@ export function normalizePositionExchange(
   return normalized === "NSE" || normalized === "BSE" ? normalized : null;
 }
 
+export function inferStockExchange(symbol: string): "NSE" | "BSE" {
+  return /\.BO$/i.test(symbol.trim()) ? "BSE" : "NSE";
+}
+
 export function normalizePositionSymbol(
   value: string | null,
   exchange: "NSE" | "BSE",

@@ -7,6 +7,10 @@ import {
   searchYahoo,
 } from "@/lib/yahoo-finance";
 import { cache } from "@/lib/cache";
+import {
+  getFundamentalsExchange,
+  resolveFundamentalsSymbol,
+} from "@/lib/fundamentals-symbol";
 
 export const dynamic = "force-dynamic";
 
@@ -24,18 +28,16 @@ export async function GET(
       cacheKey,
       async () => {
       const normalizedSymbol = symbol.replace(/\.(NS|BO)$/i, "").toUpperCase();
-      let canonicalSymbol = `${normalizedSymbol}.NS`;
-
       const searchResults = await searchYahoo(normalizedSymbol);
-      const nseMatch = searchResults.find((result) =>
-        result.symbol.toUpperCase().endsWith(".NS"),
-      );
-      if (nseMatch) canonicalSymbol = nseMatch.symbol;
+      const exchange = getFundamentalsExchange(symbol);
+      const canonicalSymbol = resolveFundamentalsSymbol(symbol, searchResults);
+      const nseRequest: ReturnType<typeof fetchNseData> =
+        exchange === "NSE" ? fetchNseData(canonicalSymbol) : Promise.resolve({});
 
       const [summary, [quote], nse, financialRatios] = await Promise.all([
         fetchSummary(canonicalSymbol),
         fetchQuotes([canonicalSymbol]),
-        fetchNseData(canonicalSymbol),
+        nseRequest,
         fetchFinancialRatios(canonicalSymbol),
       ]);
       const trailingPE =

@@ -71,10 +71,12 @@ interface DailySample {
 }
 
 const MIN_DAILY_SAMPLES = 20;
-const MIN_PORTFOLIO_COVERAGE = 0.8;
 const TRADING_DAYS_PER_YEAR = 252;
 
-function toDailyReturns(history: HistoricalPrice[]): Map<string, number> {
+function toDailyReturns(
+  history: HistoricalPrice[],
+  tradingSessionIndex: ReadonlyMap<string, number>,
+): Map<string, number> {
   const ordered = [...history]
     .map((point) => ({
       timestamp: point.timestamp,
@@ -92,9 +94,19 @@ function toDailyReturns(history: HistoricalPrice[]): Map<string, number> {
   for (let index = 1; index < ordered.length; index += 1) {
     const previous = ordered[index - 1];
     const current = ordered[index];
+    const previousDate = new Date(previous.timestamp * 1000).toISOString().slice(0, 10);
+    const date = new Date(current.timestamp * 1000).toISOString().slice(0, 10);
+    const previousSession = tradingSessionIndex.get(previousDate);
+    const currentSession = tradingSessionIndex.get(date);
+    if (
+      previousSession == null ||
+      currentSession == null ||
+      currentSession - previousSession !== 1
+    ) {
+      continue;
+    }
     const dailyReturn = current.close / previous.close - 1;
     if (!Number.isFinite(dailyReturn)) continue;
-    const date = new Date(current.timestamp * 1000).toISOString().slice(0, 10);
     returns.set(date, dailyReturn);
   }
   return returns;
@@ -187,26 +199,45 @@ export function buildPortfolioRisk(
     };
   }
 
+  const tradingDates = new Set<string>();
+  for (const point of [...niftyHistory, ...positions.flatMap((position) => position.history)]) {
+    const hasValidPrice =
+      (Number.isFinite(point.adjustedClose) && (point.adjustedClose ?? 0) > 0) ||
+      (Number.isFinite(point.close) && point.close > 0);
+    if (Number.isFinite(point.timestamp) && hasValidPrice) {
+      tradingDates.add(new Date(point.timestamp * 1000).toISOString().slice(0, 10));
+    }
+  }
+  const tradingSessionIndex = new Map(
+    [...tradingDates].sort().map((date, index) => [date, index]),
+  );
   const weights = positions.map((position) => ({
     ...position,
     currentValue: nonNegativeFinite(position.currentValue),
     weight: nonNegativeFinite(position.currentValue) / currentValue,
-    returns: toDailyReturns(position.history),
+    returns: toDailyReturns(position.history, tradingSessionIndex),
   }));
-  const benchmarkReturns = toDailyReturns(niftyHistory);
-  const allDates = new Set<string>(benchmarkReturns.keys());
+  const benchmarkReturns = toDailyReturns(niftyHistory, tradingSessionIndex);
+  const portfolioReturnDates = new Set<string>();
   for (const position of weights) {
-    for (const date of position.returns.keys()) allDates.add(date);
+    for (const date of position.returns.keys()) portfolioReturnDates.add(date);
   }
+  const allDates = new Set<string>(benchmarkReturns.keys());
+  for (const date of portfolioReturnDates) allDates.add(date);
 
   const samples: DailySample[] = [];
+  let totalCoverageWeight = 0;
+  let coverageDateCount = 0;
   for (const date of [...allDates].sort()) {
     const available = weights.filter((position) => position.returns.has(date));
     const coverageWeight = available.reduce((sum, position) => sum + position.weight, 0);
-    if (coverageWeight < MIN_PORTFOLIO_COVERAGE) continue;
+    if (portfolioReturnDates.has(date)) {
+      totalCoverageWeight += coverageWeight;
+      coverageDateCount += 1;
+    }
+    if (coverageWeight < 1 - 1e-9) continue;
     const portfolioReturn = available.reduce(
-      (sum, position) =>
-        sum + (position.weight / coverageWeight) * (position.returns.get(date) ?? 0),
+      (sum, position) => sum + position.weight * (position.returns.get(date) ?? 0),
       0,
     );
     if (!Number.isFinite(portfolioReturn)) continue;
@@ -255,9 +286,8 @@ export function buildPortfolioRisk(
     0,
   );
   const averageCoverage =
-    samples.length > 0
-      ? samples.reduce((sum, sample) => sum + sample.coverageWeight, 0) /
-        samples.length
+    coverageDateCount > 0
+      ? totalCoverageWeight / coverageDateCount
       : historyCoverageWeight;
   const riskCoveredValue = currentValue * averageCoverage;
   const benchmarkVariance =

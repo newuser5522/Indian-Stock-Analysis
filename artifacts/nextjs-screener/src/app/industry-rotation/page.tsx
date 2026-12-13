@@ -93,7 +93,7 @@ const QUADRANT_COLORS = {
 };
 
 export default function IndustryRotationPage() {
-  const [selectedQuadrant, setSelectedQuadrant] = useState<Quadrant>("Leading");
+  const [selectedQuadrant, setSelectedQuadrant] = useState<Quadrant | null>(null);
   const [expandedIndustry, setExpandedIndustry] = useState<string | null>(null);
 
   const {
@@ -160,17 +160,31 @@ export default function IndustryRotationPage() {
       industry.rsMomentum != null &&
       industry.quadrant != null,
   );
-  const selectedChartData = chartData.filter(
-    (industry) => industry.quadrant === selectedQuadrant,
-  );
+  const selectedChartData = selectedQuadrant
+    ? chartData.filter((industry) => industry.quadrant === selectedQuadrant)
+    : chartData;
   const selectedIndustries = selectedChartData.map((industry) => ({
     ...industry,
     stocks:
       heatmap?.industries.find((item) => item.industry === industry.industry)
         ?.stocks ?? [],
   }));
+  const selectedQuadrantLabel = selectedQuadrant ?? "All quadrants";
+  const noChartDataMessage = selectedQuadrant
+    ? `No industries are currently in the ${selectedQuadrant} quadrant.`
+    : "No industries with valid RRG data are available.";
   const formatPercent = (value: number | null) =>
     value == null ? "—" : `${value > 0 ? "+" : ""}${value.toFixed(2)}%`;
+  const openIndustry = (industry: IndustryRrgPoint) => {
+    if (!industry.quadrant) return;
+    setSelectedQuadrant(industry.quadrant);
+    setExpandedIndustry(industry.industry);
+    window.requestAnimationFrame(() => {
+      document
+        .getElementById("industry-details")
+        ?.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+  };
 
   return (
     <div className="space-y-6 max-w-7xl mx-auto">
@@ -228,7 +242,31 @@ export default function IndustryRotationPage() {
             </Card>
           )}
           <Card className="p-4">
-            <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-4">
+            <div className="mb-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
+              <button
+                type="button"
+                aria-pressed={selectedQuadrant === null}
+                onClick={() => {
+                  setSelectedQuadrant(null);
+                  setExpandedIndustry(null);
+                }}
+                className={`rounded-md border px-3 py-2 text-left transition-colors ${
+                  selectedQuadrant === null
+                    ? "border-2 bg-accent"
+                    : "bg-background hover:bg-accent/50"
+                }`}
+                style={{
+                  borderColor:
+                    selectedQuadrant === null ? "hsl(var(--primary))" : undefined,
+                }}
+              >
+                <span className="block text-xs font-semibold text-primary">
+                  All quadrants
+                </span>
+                <span className="block text-lg font-bold tabular-nums">
+                  {chartData.length}
+                </span>
+              </button>
               {QUADRANTS.map((quadrant) => {
                 const count = rrgData.filter(
                   (industry) => industry.quadrant === quadrant,
@@ -266,11 +304,12 @@ export default function IndustryRotationPage() {
               })}
             </div>
             <p className="mb-3 text-xs text-muted-foreground">
-              Showing {selectedQuadrant.toLowerCase()} industries. Yahoo Finance
-              daily price history is compared with the NIFTY 50 proxy; up to
-              three large stocks represent each industry. RS-Ratio and
-              RS-Momentum are simplified relative-return proxies, not
-              standardized RRG indicator values.
+              Showing {selectedQuadrant ? `${selectedQuadrant.toLowerCase()} industries` : "all quadrants"}.
+              Select a quadrant to filter the chart, or select a dot to open that
+              industry’s stocks. Yahoo Finance daily price history is compared
+              with the NIFTY 50 proxy; up to three large stocks represent each
+              industry. RS-Ratio and RS-Momentum are simplified relative-return
+              proxies, not standardized RRG indicator values.
             </p>
             {isRrgLoading ? (
               <div className="h-31.25 flex items-center justify-center text-muted-foreground text-sm">
@@ -292,7 +331,7 @@ export default function IndustryRotationPage() {
               </div>
             ) : selectedChartData.length === 0 ? (
               <div className="h-31.25 flex items-center justify-center text-muted-foreground text-sm">
-                No industries are currently in the {selectedQuadrant} quadrant.
+                {noChartDataMessage}
               </div>
             ) : (
               <div className="h-105 w-full relative">
@@ -398,33 +437,62 @@ export default function IndustryRotationPage() {
                       }}
                     />
                     <Scatter data={selectedChartData}>
-                      {selectedChartData.map((entry) => (
+                      {selectedChartData.map((industry) => (
                         <Cell
-                          key={entry.industry}
+                          key={industry.industry}
                           fill={
-                            entry.quadrant
-                              ? QUADRANT_COLORS[entry.quadrant]
+                            industry.quadrant
+                              ? QUADRANT_COLORS[industry.quadrant]
                               : "#888"
                           }
+                          cursor="pointer"
+                          role="button"
+                          tabIndex={0}
+                          aria-label={`Show ${industry.industry} stocks (${industry.quadrant ?? "Unavailable"})`}
+                          onClick={() => openIndustry(industry)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter" || event.key === " ") {
+                              event.preventDefault();
+                              openIndustry(industry);
+                            }
+                          }}
                         />
                       ))}
                     </Scatter>
                   </ScatterChart>
                 </ResponsiveContainer>
-                <div
-                  className="absolute right-8 top-4 pointer-events-none text-sm font-bold uppercase tracking-widest opacity-40"
-                  style={{ color: QUADRANT_COLORS[selectedQuadrant] }}
-                >
-                  {selectedQuadrant}
-                </div>
+                {selectedQuadrant ? (
+                  <div
+                    className="absolute right-8 top-4 pointer-events-none text-sm font-bold uppercase tracking-widest opacity-40"
+                    style={{ color: QUADRANT_COLORS[selectedQuadrant] }}
+                  >
+                    {selectedQuadrant}
+                  </div>
+                ) : (
+                  <>
+                    {(["Improving", "Leading", "Lagging", "Weakening"] as Quadrant[]).map(
+                      (quadrant, index) => (
+                        <div
+                          key={quadrant}
+                          className={`absolute pointer-events-none text-xs font-bold uppercase tracking-widest opacity-40 ${
+                            index < 2 ? "top-3" : "bottom-8"
+                          } ${index % 2 === 0 ? "left-12" : "right-8"}`}
+                          style={{ color: QUADRANT_COLORS[quadrant] }}
+                        >
+                          {quadrant}
+                        </div>
+                      ),
+                    )}
+                  </>
+                )}
               </div>
             )}
           </Card>
           {!isRrgLoading && !isRrgError && chartData.length > 0 && (
-            <Card className="mt-4 overflow-hidden">
+            <Card id="industry-details" className="mt-4 overflow-hidden">
               <div className="border-b px-4 py-3">
                 <h2 className="text-sm font-semibold">
-                  {selectedQuadrant} industries
+                  {selectedQuadrantLabel} industries
                 </h2>
                 <p className="text-xs text-muted-foreground">
                   Expand an industry to see its stocks.
@@ -432,7 +500,7 @@ export default function IndustryRotationPage() {
               </div>
               {selectedIndustries.length === 0 ? (
                 <p className="p-6 text-center text-sm text-muted-foreground">
-                  No industries are currently in the {selectedQuadrant} quadrant.
+                  {noChartDataMessage}
                 </p>
               ) : (
                 <Table>

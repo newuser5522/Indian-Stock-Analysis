@@ -2,6 +2,11 @@ import { NextResponse } from "next/server";
 import NextAuth from "next-auth";
 import authConfig from "@/auth.config";
 import { checkRateLimit, isSessionRevoked } from "@/lib/rate-limit";
+import {
+  isPublicAccountApiRoute,
+  isPublicPageRoute,
+  requiresSessionRevocationCheck,
+} from "@/lib/auth-route-policy";
 
 const MAX_REQUEST_BODY_BYTES = 64 * 1024;
 
@@ -25,12 +30,8 @@ export default auth(async (request) => {
   const isApi = pathname.startsWith("/api/");
 
   if (isApi) {
-    const isPublicAccountRoute = [
-      "/api/account/signup",
-      "/api/account/forgot-password",
-      "/api/account/reset-password",
-    ].includes(pathname);
-    const isAuthRoute = pathname.startsWith("/api/auth/") || isPublicAccountRoute;
+    const isPublicAccountRoute = isPublicAccountApiRoute(pathname);
+    const isAuthRoute = isPublicAccountRoute;
     if (!isAuthRoute && !request.auth) {
       return NextResponse.json({ error: "Authentication required" }, { status: 401 });
     }
@@ -65,19 +66,6 @@ export default auth(async (request) => {
       }
       if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
         return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
-      }
-    }
-
-    if (!isAuthRoute && request.auth?.user?.id) {
-      const issuedAt = (request.auth as typeof request.auth & { issuedAt?: number }).issuedAt;
-      if (typeof issuedAt === "number") {
-        const revoked = await isSessionRevoked(String(request.auth.user.id), issuedAt);
-        if (revoked) {
-          if (isApi) {
-            return NextResponse.json({ error: "Session revoked" }, { status: 401 });
-          }
-          return NextResponse.redirect(new URL("/login", request.nextUrl.origin));
-        }
       }
     }
 
@@ -117,14 +105,26 @@ export default auth(async (request) => {
       );
     }
 
-    return NextResponse.next();
   }
 
-  const isPublicPage = ["/login", "/signup", "/forgot-password", "/reset-password"].includes(pathname);
-  if (!request.auth && !isPublicPage) {
+  const isPublicPage = isPublicPageRoute(pathname);
+  if (!isApi && !request.auth && !isPublicPage) {
     const loginUrl = new URL("/login", request.url);
     loginUrl.searchParams.set("callbackUrl", `${pathname}${request.nextUrl.search}`);
     return NextResponse.redirect(loginUrl);
+  }
+
+  if (requiresSessionRevocationCheck(pathname) && request.auth?.user?.id) {
+    const issuedAt = (request.auth as typeof request.auth & { issuedAt?: number }).issuedAt;
+    if (typeof issuedAt === "number") {
+      const revoked = await isSessionRevoked(String(request.auth.user.id), issuedAt);
+      if (revoked) {
+        if (isApi) {
+          return NextResponse.json({ error: "Session revoked" }, { status: 401 });
+        }
+        return NextResponse.redirect(new URL("/login", request.nextUrl.origin));
+      }
+    }
   }
 
   return NextResponse.next();

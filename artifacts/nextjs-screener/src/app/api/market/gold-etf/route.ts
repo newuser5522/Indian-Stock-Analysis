@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { cache } from "@/lib/cache";
+import { calculateOneMonthReturn } from "@/lib/gold-etf";
 
 const YF_BASE = "https://query1.finance.yahoo.com";
 
@@ -47,10 +48,7 @@ async function fetchEtf(etf: (typeof GOLD_ETFS)[0]) {
 
     const closes = result?.indicators?.quote?.[0]?.close ?? [];
     const sparkline = closes.filter(c => c != null).slice(-15) as number[];
-
-    // 1-month return
-    const firstClose = sparkline.find(v => v > 0);
-    const monthReturn = firstClose && price ? ((price - firstClose) / firstClose) * 100 : null;
+    const monthReturn = calculateOneMonthReturn(closes, price);
 
     return {
       symbol: etf.symbol,
