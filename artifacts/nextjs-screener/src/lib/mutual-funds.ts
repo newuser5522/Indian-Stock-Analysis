@@ -33,6 +33,62 @@ export interface MutualFundLatestNav {
   latest: MutualFundNavPoint;
 }
 
+export function buildMutualFundSearchQueries(query: string): string[] {
+  const normalized = query.trim().replace(/\s+/g, " ");
+  if (!normalized) return [];
+
+  const withoutParentheticalCodes = normalized
+    .replace(/\s*\([^)]*\)\s*/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const withoutPlanSuffix = withoutParentheticalCodes
+    .replace(/\s*[-–—]?\s*(direct|regular)\s*plan\s*/gi, " ")
+    .replace(/\s*[-–—]\s*(growth|idcw|bonus|dividend)\s*(option)?\s*/gi, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const baseFundName = withoutPlanSuffix
+    .replace(/\s*[-–—]\s*$/g, "")
+    .trim();
+
+  return [...new Set(
+    [normalized, withoutParentheticalCodes, baseFundName].filter(
+      (value, index, values) =>
+        value.length >= 2 &&
+        values.indexOf(value) === index,
+    ),
+  )];
+}
+
+function rankMutualFundSearchResult(
+  query: string,
+  fund: MutualFundSearchResult,
+): number {
+  const normalizedQuery = query
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  const normalizedName = fund.schemeName
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, " ")
+    .trim();
+  const queryTokens = new Set(normalizedQuery.split(" ").filter(Boolean));
+  const nameTokens = new Set(normalizedName.split(" ").filter(Boolean));
+  let score = 0;
+  for (const token of queryTokens) {
+    if (nameTokens.has(token)) score += 4;
+  }
+  if (normalizedName.includes(normalizedQuery)) score += 20;
+  if (/\bdirect\b/.test(normalizedQuery) && /\bdirect\b/.test(normalizedName)) score += 15;
+  if (/\bregular\b/.test(normalizedQuery) && /\bregular\b/.test(normalizedName)) score += 15;
+  if (
+    /(\bgrowth\b|\(g\)|\bg\b)/i.test(normalizedQuery) &&
+    /\bgrowth\b/.test(normalizedName)
+  ) score += 15;
+  if (/growth/i.test(normalizedQuery) && /growth/i.test(normalizedName) === false) score -= 10;
+  if (/direct/i.test(normalizedQuery) && /direct/i.test(normalizedName) === false) score -= 10;
+  return score;
+}
+
 interface MfApiMeta {
   scheme_code?: number;
   scheme_name?: string;
@@ -85,33 +141,46 @@ export async function searchMutualFunds(
   return cache.getOrSet(
     `mutual-funds:search:${normalizedQuery.toLowerCase()}`,
     async () => {
-      const url = new URL(`${MFAPI_BASE_URL}/search`);
-      url.searchParams.set("q", normalizedQuery);
-      const response = await fetchMfApi<unknown>(url.toString());
-      if (!Array.isArray(response)) {
-        throw new Error("MFAPI returned an invalid fund-search response");
-      }
-
       const seen = new Set<number>();
-      return response
-        .flatMap((item): MutualFundSearchResult[] => {
-          if (typeof item !== "object" || item === null) return [];
+      const matches: MutualFundSearchResult[] = [];
+      for (const searchQuery of buildMutualFundSearchQueries(normalizedQuery).slice(0, 3)) {
+        const url = new URL(`${MFAPI_BASE_URL}/search`);
+        url.searchParams.set("q", searchQuery);
+        const response = await fetchMfApi<unknown>(url.toString());
+        if (!Array.isArray(response)) {
+          throw new Error("MFAPI returned an invalid fund-search response");
+        }
+        for (const item of response) {
+          if (typeof item !== "object" || item === null) continue;
           const record = item as Record<string, unknown>;
-          const schemeCode = record.schemeCode;
+          const schemeCode =
+            typeof record.schemeCode === "number"
+              ? record.schemeCode
+              : typeof record.schemeCode === "string"
+                ? Number(record.schemeCode)
+                : NaN;
           const schemeName = record.schemeName;
           if (
-            typeof schemeCode !== "number" ||
             !Number.isSafeInteger(schemeCode) ||
             schemeCode <= 0 ||
             typeof schemeName !== "string" ||
             !schemeName.trim() ||
             seen.has(schemeCode)
           ) {
-            return [];
+            continue;
           }
           seen.add(schemeCode);
-          return [{ schemeCode, schemeName: schemeName.trim() }];
-        })
+          matches.push({ schemeCode, schemeName: schemeName.trim() });
+        }
+        if (matches.length >= 20) break;
+      }
+
+      return matches
+        .sort(
+          (left, right) =>
+            rankMutualFundSearchResult(normalizedQuery, right) -
+            rankMutualFundSearchResult(normalizedQuery, left),
+        )
         .slice(0, 20);
     },
     SEARCH_CACHE_TTL_MS,
