@@ -5,6 +5,7 @@ import { checkRateLimit, isSessionRevoked } from "@/lib/rate-limit";
 import {
   isPublicAccountApiRoute,
   isPublicPageRoute,
+  isSupportedPublicApiMutationContentType,
   requiresSessionRevocationCheck,
 } from "@/lib/auth-route-policy";
 
@@ -64,7 +65,7 @@ export default auth(async (request) => {
       if (request.headers.get("sec-fetch-site") === "cross-site") {
         return NextResponse.json({ error: "Cross-origin request refused" }, { status: 403 });
       }
-      if (!(request.headers.get("content-type") ?? "").toLowerCase().startsWith("application/json")) {
+      if (!isSupportedPublicApiMutationContentType(pathname, request.headers.get("content-type") ?? "")) {
         return NextResponse.json({ error: "Content-Type must be application/json" }, { status: 415 });
       }
     }
