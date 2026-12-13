@@ -80,7 +80,7 @@ export default function MarketBreadthPage() {
           <Gauge className="h-6 w-6 text-primary" />
           Market Breadth
         </h1>
-        <p className="text-sm text-muted-foreground mt-0.5">NSE 100 advance/decline and momentum, with Nifty 50 EMA status</p>
+        <p className="text-sm text-muted-foreground mt-0.5">Advance/decline analysis and EMA participation for NSE 100</p>
       </div>
 
       <div className="grid grid-cols-2 md:grid-cols-4 gap-4">

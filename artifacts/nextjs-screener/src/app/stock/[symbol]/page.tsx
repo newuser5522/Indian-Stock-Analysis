@@ -16,11 +16,6 @@ import {
   formatVolume, changeColor, changeBg, displaySymbol,
 } from "@/lib/format";
 import { isFno } from "@/lib/fno-stocks";
-import { relativeStrengthIndex } from "@/lib/chart-analysis";
-import {
-  computeStockTechnicalData,
-  type StockTechnicalPoint,
-} from "@/lib/stock-technicals";
 import { toast } from "sonner";
 import {
   addWatchlistItem,
@@ -80,7 +75,20 @@ interface CorporateAction {
 }
 interface NewsItem { uuid: string; title: string; publisher: string; link: string; providerPublishTime: number; relatedTickers?: string[] }
 interface Filing { title: string; date: string; type: string; category: string; url?: string }
-type TechnicalPoint = StockTechnicalPoint;
+interface TechnicalPoint {
+  date: string;
+  timestamp: number;
+  close: number;
+  volume: number;
+  rsi: number | null;
+  sma20: number | null;
+  sma50: number | null;
+  ema20: number | null;
+  macd: number | null;
+  signal: number | null;
+  roc20: number | null;
+  volatility: number | null;
+}
 
 /* ─── Constants ─────────────────────────────────────────────────────────── */
 const PERIODS = [
@@ -234,6 +242,26 @@ function formatChartLabel(value: string): string {
       });
 }
 
+/* ─── RSI computation ───────────────────────────────────────────────────── */
+function computeRSI(closes: number[], period = 14): (number | null)[] {
+  const rsi: (number | null)[] = new Array(period).fill(null);
+  if (closes.length <= period) return rsi;
+  let gains = 0, losses = 0;
+  for (let i = 1; i <= period; i++) {
+    const diff = closes[i] - closes[i - 1];
+    if (diff > 0) gains += diff; else losses -= diff;
+  }
+  let avgGain = gains / period, avgLoss = losses / period;
+  rsi.push(avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss));
+  for (let i = period + 1; i < closes.length; i++) {
+    const diff = closes[i] - closes[i - 1];
+    avgGain = (avgGain * (period - 1) + Math.max(diff, 0)) / period;
+    avgLoss = (avgLoss * (period - 1) + Math.max(-diff, 0)) / period;
+    rsi.push(avgLoss === 0 ? 100 : 100 - 100 / (1 + avgGain / avgLoss));
+  }
+  return rsi;
+}
+
 /* ─── Small helpers ─────────────────────────────────────────────────────── */
 function StatRow({ label, value }: { label: string; value: string }) {
   return (
@@ -280,6 +308,62 @@ async function fetchStockData<T>(url: string): Promise<T> {
     throw new Error(`Stock data unavailable (HTTP ${response.status})`);
   }
   return response.json();
+}
+
+function computeTechnicalData(
+  data: {
+    date: string;
+    timestamp: number;
+    close: number;
+    volume: number;
+    rsi: number | null;
+  }[],
+): TechnicalPoint[] {
+  let ema12: number | null = null;
+  let ema26: number | null = null;
+  let signal: number | null = null;
+  const alpha12 = 2 / 13;
+  const alpha26 = 2 / 27;
+  const alphaSignal = 2 / 10;
+
+  return data.map((point, index) => {
+    ema12 = ema12 == null ? point.close : point.close * alpha12 + ema12 * (1 - alpha12);
+    ema26 = ema26 == null ? point.close : point.close * alpha26 + ema26 * (1 - alpha26);
+    const macd = ema12 - ema26;
+    signal = signal == null ? macd : macd * alphaSignal + signal * (1 - alphaSignal);
+
+    const window20 = data.slice(Math.max(0, index - 19), index + 1).map((item) => item.close);
+    const window50 = data.slice(Math.max(0, index - 49), index + 1).map((item) => item.close);
+    const sma20 = window20.length >= 20
+      ? window20.reduce((sum, value) => sum + value, 0) / window20.length
+      : null;
+    const sma50 = window50.length >= 50
+      ? window50.reduce((sum, value) => sum + value, 0) / window50.length
+      : null;
+    const mean20 = sma20;
+    const standardDeviation = mean20 == null
+      ? null
+      : Math.sqrt(window20.reduce((sum, value) => sum + (value - mean20!) ** 2, 0) / window20.length);
+    const volatility = standardDeviation != null && mean20 != null && mean20 !== 0
+      ? (standardDeviation / mean20) * 100
+      : null;
+    const oldClose = index >= 20 ? data[index - 20].close : null;
+
+    return {
+      date: point.date,
+      timestamp: point.timestamp,
+      close: point.close,
+      volume: point.volume,
+      rsi: point.rsi,
+      sma20,
+      sma50,
+      ema20: ema12,
+      macd,
+      signal,
+      roc20: oldClose ? ((point.close - oldClose) / oldClose) * 100 : null,
+      volatility,
+    };
+  });
 }
 
 function MiniLineCard({
@@ -534,7 +618,7 @@ export default function StockPage() {
     return data.filter((point) => point.timestamp >= startTimestamp);
   }, [history, period.years]);
   const rsiArr = useMemo(
-    () => relativeStrengthIndex(selectedHistory.map((point) => point.close)),
+    () => computeRSI(selectedHistory.map((point) => point.close)),
     [selectedHistory],
   );
   const chartData = useMemo(
@@ -677,7 +761,7 @@ export default function StockPage() {
       };
     });
   }, [chartData, fundamentals?.marketCap, insights, quote?.regularMarketPrice]);
-  const technicalData = computeStockTechnicalData(chartData);
+  const technicalData = computeTechnicalData(chartData);
   const latestTechnical = technicalData[technicalData.length - 1];
   const averageVolume = technicalData.length
     ? technicalData.reduce((sum, point) => sum + point.volume, 0) / technicalData.length
@@ -1212,7 +1296,7 @@ export default function StockPage() {
             />
             <MiniLineCard
               title="Volatility"
-              subtitle="20D daily-return standard deviation"
+              subtitle="20D standard deviation"
               data={technicalData}
               dataKey="volatility"
               color="#fb7185"

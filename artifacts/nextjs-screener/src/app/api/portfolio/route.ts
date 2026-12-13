@@ -1,16 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { count, db, isDatabaseConfigured, sql } from "@workspace/db";
 import { portfolioGroupTable, portfolioTable } from "@workspace/db/schema";
-import {
-  fetchIndianEquityTop250Quotes,
-  fetchPortfolioAllocationQuotes,
-  fetchQuotes,
-} from "@/lib/yahoo-finance";
+import { fetchQuotes } from "@/lib/yahoo-finance";
 import { fetchMutualFundLatestNav } from "@/lib/mutual-funds";
-import {
-  normalizePortfolioSymbol,
-  rankMarketCapCategories,
-} from "@/lib/portfolio-allocation";
 import { validatePortfolioInput } from "@/lib/portfolio-validation";
 import { readJsonBody, RequestBodyError } from "@/lib/request-body";
 import { getCurrentUserId } from "@/lib/current-user";
@@ -37,97 +29,6 @@ export async function GET(req: NextRequest) {
       .from(portfolioTable)
       .where(sql`${portfolioTable.portfolioId} = ${portfolioId} AND ${portfolioTable.ownerId} = ${ownerId}`);
     if (holdings.length === 0) return NextResponse.json([]);
-    if (req.nextUrl.searchParams.get("metadata") === "allocation") {
-      try {
-        const getExchange = (
-          holding: (typeof holdings)[number],
-        ): "NSE" | "BSE" =>
-          holding.exchange === "BSE" || /\.BO$/i.test(holding.symbol)
-            ? "BSE"
-            : "NSE";
-        const exchanges = [
-          ...new Set(
-            holdings
-              .filter((holding) => holding.exchange !== "MF")
-              .map(getExchange),
-          ),
-        ];
-        const quoteSets = await Promise.all(
-          exchanges.map(async (exchange) => {
-            const exchangeHoldings = holdings.filter(
-              (holding) =>
-                holding.exchange !== "MF" &&
-                getExchange(holding) === exchange,
-            );
-            const [topQuotes, portfolioQuotes] = await Promise.all([
-              fetchIndianEquityTop250Quotes(exchange),
-              fetchPortfolioAllocationQuotes(
-                exchangeHoldings.map((holding) => holding.symbol),
-              ),
-            ]);
-            return { exchange, topQuotes, portfolioQuotes };
-          }),
-        );
-        const metadataByExchange = new Map(
-          quoteSets.map(({ exchange, topQuotes, portfolioQuotes }) => {
-            const quotesBySymbol = new Map<string, (typeof topQuotes)[number]>();
-            for (const quote of topQuotes) {
-              quotesBySymbol.set(
-                normalizePortfolioSymbol(quote.symbol),
-                quote,
-              );
-            }
-            for (const quote of portfolioQuotes) {
-              const symbol = normalizePortfolioSymbol(quote.symbol);
-              const topQuote = quotesBySymbol.get(symbol);
-              quotesBySymbol.set(symbol, {
-                ...topQuote,
-                ...quote,
-                sector: quote.sector ?? topQuote?.sector,
-                marketCap: quote.marketCap ?? topQuote?.marketCap,
-              });
-            }
-            return [
-              exchange,
-              {
-                quotesBySymbol,
-                marketCapBySymbol: rankMarketCapCategories(topQuotes),
-              },
-            ] as const;
-          }),
-        );
-        return NextResponse.json(
-          holdings.map((holding) => {
-            if (holding.exchange === "MF") {
-              return {
-                id: holding.id,
-                sector: "Mutual Funds",
-                marketCapCategory: "Mutual Funds",
-              };
-            }
-            const exchange = getExchange(holding);
-            const symbol = normalizePortfolioSymbol(holding.symbol);
-            const metadata = metadataByExchange.get(exchange);
-            const quote = metadata?.quotesBySymbol.get(symbol);
-            return {
-              id: holding.id,
-              sector: quote?.sector?.trim() || "Unclassified",
-              marketCapCategory:
-                metadata?.marketCapBySymbol.get(symbol) ??
-                (quote?.marketCap != null && quote.marketCap > 0
-                  ? "Small Cap"
-                  : "Unclassified"),
-            };
-          }),
-        );
-      } catch (error) {
-        console.error("Portfolio allocation metadata could not be loaded", error);
-        return NextResponse.json(
-          { error: "Portfolio allocation metadata is temporarily unavailable" },
-          { status: 502 },
-        );
-      }
-    }
     const symbols = [...new Set(
       holdings
         .filter((holding) => holding.exchange !== "MF")

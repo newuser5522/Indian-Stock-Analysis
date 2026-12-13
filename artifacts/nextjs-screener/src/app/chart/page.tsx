@@ -37,10 +37,6 @@ import {
 } from "lucide-react";
 import { apiUrl } from "@/lib/api-url";
 import {
-  FinancialChartEngine,
-  type FinancialChartHandle,
-} from "@/components/financial-chart-engine";
-import {
   buildSumSpreadSeries,
   MAX_SPREAD_SYMBOLS,
   normalizeClosesInTimeRange,
@@ -62,7 +58,6 @@ import {
   scanCandlestickPatterns,
   simpleMovingAverage,
   type CandlePattern,
-  type ChartPattern,
   type IndicatorId,
   type PriceLevel,
   type WeeklyBase,
@@ -181,14 +176,6 @@ const TOP = 24;
 const PRICE_BOTTOM = 440;
 const VOLUME_TOP = 456;
 const VOLUME_BOTTOM = 570;
-const QUALITY_RANK = { Low: 0, Medium: 1, High: 2 } as const;
-const EMPTY_DRAWINGS: Drawing[] = [];
-const EMPTY_ALERTS: StockAlert[] = [];
-const EMPTY_LEVEL_VALUES: number[] = [];
-const EMPTY_CHART_PATTERNS: ChartPattern[] = [];
-const EMPTY_CANDLE_PATTERNS: CandlePattern[] = [];
-const EMPTY_PRICE_LEVELS: PriceLevel[] = [];
-const EMPTY_WEEKLY_BASES: WeeklyBase[] = [];
 
 function getSma(data: Candle[], period: number): (number | null)[] {
   return data.map((_, index) => {
@@ -245,7 +232,6 @@ export default function ChartPage() {
   const [period, setPeriod] = useState<Period>("1Y");
   const [selectedInterval, setSelectedInterval] = useState<ChartInterval | null>(null);
   const [chartStyle, setChartStyle] = useState<ChartStyle>("Candles");
-  const [engineMode, setEngineMode] = useState(true);
   const [candleStyle, setCandleStyle] = useState<"Solid" | "Hollow">("Solid");
   const [indicators, setIndicators] = useState<IndicatorId[]>(["ma", "vol"]);
   const [showIndicators, setShowIndicators] = useState(false);
@@ -332,7 +318,6 @@ export default function ChartPage() {
   const [fullscreen, setFullscreen] = useState(false);
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const chartRef = useRef<HTMLDivElement>(null);
-  const engineChartRef = useRef<FinancialChartHandle>(null);
   const svgRef = useRef<SVGSVGElement>(null);
   const panRef = useRef<{
     pointerId: number;
@@ -1000,60 +985,57 @@ export default function ChartPage() {
     svg.addEventListener("wheel", handleWheel, { passive: false });
     return () => svg.removeEventListener("wheel", handleWheel);
   }, [data.length, panOffsetX, priceBottom, priceCenterY, priceOffset, priceZoom, step, visibleCount, visibleEnd, visibleStart]);
-  const mainIndicatorLines = useMemo(() => {
-    const lines: { key: string; color: string; values: (number | null)[] }[] = [];
-    for (const indicator of indicators) {
-      const definition = INDICATORS.find((item) => item.id === indicator);
-      if (!definition || definition.group !== "Main") continue;
-      if (indicator === "ma") {
-        for (const [periodValue, color] of [[5, "#f59e0b"], [10, "#a855f7"], [30, "#3b82f6"], [60, "#ec4899"]] as const) {
-          lines.push({ key: `MA ${periodValue}`, color, values: getSma(data, periodValue) });
-        }
-      } else if (indicator === "boll") {
-        const middle = simpleMovingAverage(data.map((bar) => bar.close), 20);
-        const upper = middle.map((value, index) => {
-          if (value == null) return null;
-          const sample = data.slice(index - 19, index + 1).map((bar) => bar.close);
-          const deviation = Math.sqrt(sample.reduce((sum, item) => sum + (item - value) ** 2, 0) / sample.length);
-          return value + 2 * deviation;
-        });
-        const lower = middle.map((value, index) => {
-          if (value == null) return null;
-          const sample = data.slice(index - 19, index + 1).map((bar) => bar.close);
-          const deviation = Math.sqrt(sample.reduce((sum, item) => sum + (item - value) ** 2, 0) / sample.length);
-          return value - 2 * deviation;
-        });
-        lines.push({ key: "BOLL upper", color: "#a78bfa", values: upper });
-        lines.push({ key: "BOLL middle", color: "#818cf8", values: middle });
-        lines.push({ key: "BOLL lower", color: "#a78bfa", values: lower });
-      } else if (
-        indicator === "ema20" ||
-        indicator === "ema50" ||
-        indicator === "ema100" ||
-        indicator === "ema200"
-      ) {
-        const periodValue = Number(indicator.slice(3));
-        const colors: Record<number, string> = {
-          20: "#f97316",
-          50: "#22d3ee",
-          100: "#a855f7",
-          200: "#f59e0b",
-        };
-        lines.push({
-          key: `EMA ${periodValue}`,
-          color: colors[periodValue],
-          values: indicatorSeries.get(indicator) ?? [],
-        });
-      } else {
-        lines.push({
-          key: definition.label.split(" ")[0],
-          color: indicator === "sar" ? "#22d3ee" : "#f59e0b",
-          values: indicatorSeries.get(indicator) ?? [],
-        });
+  const mainIndicatorLines: { key: string; color: string; values: (number | null)[] }[] = [];
+  for (const indicator of indicators) {
+    const definition = INDICATORS.find((item) => item.id === indicator);
+    if (!definition || definition.group !== "Main") continue;
+    if (indicator === "ma") {
+      for (const [periodValue, color] of [[5, "#f59e0b"], [10, "#a855f7"], [30, "#3b82f6"], [60, "#ec4899"]] as const) {
+        mainIndicatorLines.push({ key: `MA ${periodValue}`, color, values: getSma(data, periodValue) });
       }
+    } else if (indicator === "boll") {
+      const middle = simpleMovingAverage(data.map((bar) => bar.close), 20);
+      const upper = middle.map((value, index) => {
+        if (value == null) return null;
+        const sample = data.slice(index - 19, index + 1).map((bar) => bar.close);
+        const deviation = Math.sqrt(sample.reduce((sum, item) => sum + (item - value) ** 2, 0) / sample.length);
+        return value + 2 * deviation;
+      });
+      const lower = middle.map((value, index) => {
+        if (value == null) return null;
+        const sample = data.slice(index - 19, index + 1).map((bar) => bar.close);
+        const deviation = Math.sqrt(sample.reduce((sum, item) => sum + (item - value) ** 2, 0) / sample.length);
+        return value - 2 * deviation;
+      });
+      mainIndicatorLines.push({ key: "BOLL upper", color: "#a78bfa", values: upper });
+      mainIndicatorLines.push({ key: "BOLL middle", color: "#818cf8", values: middle });
+      mainIndicatorLines.push({ key: "BOLL lower", color: "#a78bfa", values: lower });
+    } else if (
+      indicator === "ema20" ||
+      indicator === "ema50" ||
+      indicator === "ema100" ||
+      indicator === "ema200"
+    ) {
+      const periodValue = Number(indicator.slice(3));
+      const colors: Record<number, string> = {
+        20: "#f97316",
+        50: "#22d3ee",
+        100: "#a855f7",
+        200: "#f59e0b",
+      };
+      mainIndicatorLines.push({
+        key: `EMA ${periodValue}`,
+        color: colors[periodValue],
+        values: indicatorSeries.get(indicator) ?? [],
+      });
+    } else {
+      mainIndicatorLines.push({
+        key: definition.label.split(" ")[0],
+        color: indicator === "sar" ? "#22d3ee" : "#f59e0b",
+        values: indicatorSeries.get(indicator) ?? [],
+      });
     }
-    return lines;
-  }, [indicators, data, indicatorSeries]);
+  }
   const candlePatterns = useMemo(() => scanCandlestickPatterns(data), [data]);
   const chartPatterns = useMemo(() => findChartPatterns(data), [data]);
   const supportResistance = useMemo(() => findSupportResistance(data), [data]);
@@ -1062,10 +1044,7 @@ export default function ChartPage() {
     () => monthlyInterval ? [] : findWeeklyBases(data, breakoutBuffer),
     [data, monthlyInterval, breakoutBuffer],
   );
-  const patternForDisplay = useMemo(
-    () => chartPatterns.filter((pattern) => pattern.endIndex >= Math.max(0, data.length - 250)),
-    [chartPatterns, data.length],
-  );
+  const patternForDisplay = chartPatterns.filter((pattern) => pattern.endIndex >= Math.max(0, data.length - 250));
   const signalMovePct = signalStart && signalEnd && data[signalStart.index]
     ? ((signalEnd.price - signalStart.price) / signalStart.price) * 100
     : null;
@@ -1074,26 +1053,15 @@ export default function ChartPage() {
     ? mean(data.slice(Math.min(signalStart.index, signalEnd.index), Math.max(signalStart.index, signalEnd.index) + 1).map((bar) => bar.volume)) /
       Math.max(mean(data.slice(Math.max(0, Math.min(signalStart.index, signalEnd.index) - 20), Math.min(signalStart.index, signalEnd.index)).map((bar) => bar.volume)), 1)
     : null;
-  const visibleWeeklyBases = useMemo(
-    () => weeklyBases.filter((base) =>
-      base.weeks >= baseMinWeeks &&
-      base.weeks <= baseMaxWeeks &&
-      base.depthPct <= baseMaxDepth &&
-      QUALITY_RANK[base.quality] >= QUALITY_RANK[minimumBaseQuality] &&
-      base.breakoutVolumeMultiple >= minimumBreakoutVolume &&
-      (includeFailedBases || base.breakout !== "Failed breakout") &&
-      (!breakoutBasesOnly || base.breakout === "Confirmed breakout"),
-    ),
-    [
-      weeklyBases,
-      baseMinWeeks,
-      baseMaxWeeks,
-      baseMaxDepth,
-      minimumBaseQuality,
-      minimumBreakoutVolume,
-      includeFailedBases,
-      breakoutBasesOnly,
-    ],
+  const qualityRank = { Low: 0, Medium: 1, High: 2 };
+  const visibleWeeklyBases = weeklyBases.filter((base) =>
+    base.weeks >= baseMinWeeks &&
+    base.weeks <= baseMaxWeeks &&
+    base.depthPct <= baseMaxDepth &&
+    qualityRank[base.quality] >= qualityRank[minimumBaseQuality] &&
+    base.breakoutVolumeMultiple >= minimumBreakoutVolume &&
+    (includeFailedBases || base.breakout !== "Failed breakout") &&
+    (!breakoutBasesOnly || base.breakout === "Confirmed breakout"),
   );
 
   function applySymbol() {
@@ -1427,122 +1395,6 @@ export default function ChartPage() {
     setDrawingLevel(false);
   }
 
-  function onEnginePointClick(point: DrawPoint) {
-    const candle = data[point.index];
-    if (!candle) return;
-
-    if (placingAlert) {
-      if (!storageKey || basketSymbols.length > 0) {
-        setAlertError(
-          !storageKey
-            ? "Sign in to save chart alerts."
-            : "Price alerts are only available on a single-stock chart.",
-        );
-        setPlacingAlert(false);
-        return;
-      }
-      const lastPrice = data[data.length - 1]?.close ?? point.price;
-      const alert: StockAlert = {
-        id: crypto.randomUUID(),
-        symbol,
-        condition: point.price >= lastPrice ? "above" : "below",
-        value: point.price,
-        notes: alertNote.trim(),
-        createdAt: new Date().toISOString(),
-        triggered: false,
-      };
-      setChartAlerts((alerts) => [alert, ...alerts]);
-      setAlertError("");
-      setPlacingAlert(false);
-      setChartPanel("alerts");
-      return;
-    }
-
-    if (signalDrawing) {
-      if (!signalStart) setSignalStart(point);
-      else {
-        setSignalEnd(point);
-        setSignalDrawing(false);
-      }
-      return;
-    }
-
-    if (drawingsLocked) return;
-    if (drawingLevel) {
-      setHorizontalLevels((levels) => [...levels, point.price]);
-      setDrawingLevel(false);
-      return;
-    }
-    if (!drawingTool) return;
-
-    const singleClickTools = [
-      "H. Straight Line",
-      "V. Straight Line",
-      "H. Ray Line",
-      "V. Ray Line",
-      "Price Line",
-      "Price Tag",
-      "Annotation",
-    ];
-    if (singleClickTools.includes(drawingTool)) {
-      const text = drawingTool === "Annotation"
-        ? window.prompt("Annotation text", "Note") ?? undefined
-        : drawingTool === "Price Tag"
-          ? formatPrice(point.price)
-          : undefined;
-      if (drawingTool !== "Annotation" || text) {
-        setDrawings((items) => [
-          ...items,
-          { id: crypto.randomUUID(), tool: drawingTool, points: [point], text },
-        ]);
-      }
-      setDrawingTool(null);
-      return;
-    }
-
-    const requiredPoints =
-      drawingTool === "3-Wave" ? 3 :
-      drawingTool === "5-Wave" || drawingTool === "Any Wave" ? 5 :
-      drawingTool === "8-Wave" ? 8 :
-      drawingTool === "ABCD" ? 4 :
-      drawingTool === "XABCD" ? 5 :
-      drawingTool === "Triangle" ||
-      drawingTool === "Parallelogram" ||
-      drawingTool === "Price Channel" ||
-      drawingTool === "Parallel Lines" ? 3 :
-      drawingTool === "Fib Extension" ? 3 : 2;
-    const nextPoints = [...pendingDrawingPoints, point];
-    if (nextPoints.length < requiredPoints) {
-      setPendingDrawingPoints(nextPoints);
-      return;
-    }
-    const start = nextPoints[0];
-    if (!start) return;
-    const delta = point.price - start.price;
-    const text = drawingTool === "Measure"
-      ? `${delta >= 0 ? "+" : "−"}${formatPrice(Math.abs(delta))} · ${delta >= 0 ? "+" : ""}${((delta / start.price) * 100).toFixed(2)}% · ${Math.abs(point.index - start.index)} bars`
-      : undefined;
-    setDrawings((items) => [
-      ...items,
-      { id: crypto.randomUUID(), tool: drawingTool, points: nextPoints, text },
-    ]);
-    setPendingDrawingPoints([]);
-    setDrawingTool(null);
-  }
-
-  function onEngineVisibleRangeChange(range: { from: number; to: number } | null) {
-    if (!range || data.length < 2) return;
-    const start = Math.max(0, Math.min(data.length - 1, Math.floor(range.from)));
-    const end = Math.max(start, Math.min(data.length - 1, Math.ceil(range.to)));
-    const nextRange =
-      end - start + 1 >= data.length ? null : { start, end };
-    setVisibleRange((current) =>
-      current?.start === nextRange?.start && current?.end === nextRange?.end
-        ? current
-        : nextRange,
-    );
-  }
-
   function zoomChart(direction: "in" | "out", centerIndex = visibleEnd) {
     if (data.length < 2) return;
     const currentCount = visibleCount;
@@ -1635,28 +1487,8 @@ export default function ChartPage() {
   }
 
   function downloadChart() {
-    setDownloadError(null);
-    if (engineMode) {
-      const canvas = engineChartRef.current?.takeScreenshot(includePositionInSnapshot);
-      if (!canvas) {
-        setDownloadError("The chart screenshot is not ready yet.");
-        return;
-      }
-      canvas.toBlob((blob) => {
-        if (!blob) {
-          setDownloadError("Unable to encode the chart screenshot.");
-          return;
-        }
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement("a");
-        anchor.href = url;
-        anchor.download = `${symbol.replace(".", "-")}-chart.png`;
-        anchor.click();
-        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-      }, "image/png");
-      return;
-    }
     if (!svgRef.current) return;
+    setDownloadError(null);
     const chartComputedStyle = getComputedStyle(chartRef.current ?? document.body);
     const svgForDownload = svgRef.current.cloneNode(true) as SVGSVGElement;
     if (!includePositionInSnapshot) {
@@ -1824,23 +1656,6 @@ export default function ChartPage() {
               <option key={style} value={style}>{style}</option>
             ))}
           </select>
-          <div className="flex h-8 shrink-0 items-center rounded border border-[#34363a] p-0.5" role="group" aria-label="Chart renderer">
-            {(["Engine", "Classic"] as const).map((renderer) => {
-              const isEngine = renderer === "Engine";
-              return (
-                <button
-                  key={renderer}
-                  type="button"
-                  aria-pressed={engineMode === isEngine}
-                  onClick={() => setEngineMode(isEngine)}
-                  className={`rounded px-2 py-1 text-[10px] ${engineMode === isEngine ? "bg-[#292b30] text-[#66a3ff]" : "text-[#a6acb5] hover:text-white"}`}
-                  title={isEngine ? "Use the interactive financial chart engine" : "Use the original chart renderer"}
-                >
-                  {renderer}
-                </button>
-              );
-            })}
-          </div>
           <button
             type="button"
             onClick={() => setShowIndicators(true)}
@@ -2203,40 +2018,6 @@ export default function ChartPage() {
             </div>
           ) : (
             <div className={`flex min-h-0 flex-1 overflow-hidden ${isPanning ? "cursor-grabbing" : drawingTool || drawingLevel || placingAlert ? "cursor-crosshair" : "cursor-grab"}`}>
-              {engineMode ? (
-                <FinancialChartEngine
-                  ref={engineChartRef}
-                  data={data}
-                  chartStyle={chartStyle}
-                  candleStyle={candleStyle}
-                  theme={chartTheme}
-                  interval={query.interval}
-                  axisType={axisType}
-                  invertAxis={invertAxis}
-                  percentScale={percentScale}
-                  showGrid={showGrid}
-                  showLatestPrice={showLatestPrice}
-                  showHighLow={showHighLow}
-                  hasVolume={hasVolume}
-                  magnetSnapping={magnetSnapping}
-                  visibleRange={visibleRange}
-                  indicators={mainIndicatorLines}
-                  comparisons={comparisonData}
-                  horizontalLevels={drawingsHidden ? EMPTY_LEVEL_VALUES : horizontalLevels}
-                  alerts={drawingsHidden ? EMPTY_ALERTS : chartAlerts}
-                  symbol={symbol}
-                  positionPrice={showMyPosition && position ? position.averagePrice : null}
-                  drawings={drawingsHidden ? EMPTY_DRAWINGS : drawings}
-                  selectedHighlight={magicResult ? selectedHighlight : null}
-                  magicPatterns={magicResult && magicTab === "Patterns" ? patternForDisplay : EMPTY_CHART_PATTERNS}
-                  candlePatterns={magicResult && magicTab === "Candles" ? candlePatterns : EMPTY_CANDLE_PATTERNS}
-                  magicLevels={magicResult && magicTab === "Levels" ? supportResistance : EMPTY_PRICE_LEVELS}
-                  magicBases={magicResult && magicTab === "Base" && showBaseOverlay ? visibleWeeklyBases : EMPTY_WEEKLY_BASES}
-                  onHoverIndex={setHoverIndex}
-                  onPointClick={onEnginePointClick}
-                  onVisibleRangeChange={onEngineVisibleRangeChange}
-                />
-              ) : (
               <svg
                 ref={svgRef}
                 viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
@@ -2847,7 +2628,6 @@ export default function ChartPage() {
                   aria-label="Drag to pan price scale; scroll to zoom; double-click to reset"
                 />
               </svg>
-              )}
             </div>
           )}
           <div className="flex h-7 shrink-0 flex-wrap items-center gap-4 border-t border-[#292a2d] px-3 text-[10px] text-[#9298a2]">

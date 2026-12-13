@@ -5,8 +5,7 @@ what was tested, what broke, and how it was fixed. It exists so any future
 contributor — human or AI — can pick up the project without re-discovering the
 same bugs or re-asking the same questions.
 
-For a quick technical overview (stack, run commands, folder layout), see
-[`PROJECT_GUIDE.md`](./PROJECT_GUIDE.md).
+For a quick technical overview (stack, run commands, folder layout), see `replit.md`.
 This file is the **story**, not the reference sheet.
 
 ---

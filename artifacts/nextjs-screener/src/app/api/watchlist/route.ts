@@ -5,7 +5,6 @@ import { fetchQuotes } from "@/lib/yahoo-finance";
 import { getWatchlistDatabaseError } from "@/lib/watchlist-db-error";
 import { readJsonBody, RequestBodyError } from "@/lib/request-body";
 import { getCurrentUserId } from "@/lib/current-user";
-import { inferStockExchange } from "@/lib/portfolio-position";
 
 export const dynamic = "force-dynamic";
 
@@ -124,7 +123,7 @@ export async function POST(req: NextRequest) {
       if (total >= 200) return "limit" as const;
       const [inserted] = await tx
         .insert(watchlistTable)
-        .values({ ownerId, symbol, name: symbol, exchange: inferStockExchange(symbol), addedPrice })
+        .values({ ownerId, symbol, name: symbol, exchange: "NSE", addedPrice })
         .onConflictDoNothing()
         .returning({ symbol: watchlistTable.symbol });
       return inserted ? "inserted" as const : "duplicate" as const;

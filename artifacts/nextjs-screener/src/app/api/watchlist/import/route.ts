@@ -3,7 +3,6 @@ import { db, eq, isDatabaseConfigured, sql } from "@workspace/db";
 import { watchlistTable } from "@workspace/db";
 import { getCurrentUserId } from "@/lib/current-user";
 import { readJsonBody, RequestBodyError } from "@/lib/request-body";
-import { inferStockExchange } from "@/lib/portfolio-position";
 
 export async function POST(req: NextRequest) {
   if (!isDatabaseConfigured()) {
@@ -41,7 +40,7 @@ export async function POST(req: NextRequest) {
       }
       if (additions.length > 0) {
         await tx.insert(watchlistTable)
-          .values(additions.map((symbol) => ({ ownerId, symbol, name: symbol, exchange: inferStockExchange(symbol) })))
+          .values(additions.map((symbol) => ({ ownerId, symbol, name: symbol, exchange: symbol.endsWith(".BO") ? "BSE" : "NSE" })))
           .onConflictDoNothing();
       }
       return { added: additions.length, alreadyPresent: symbols.length - additions.length };

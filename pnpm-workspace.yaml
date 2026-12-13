@@ -12,8 +12,11 @@
 # extremely dangerous and leaves the entire workspace vulnerable to supply-
 # chain attacks, which have been the #1 vector for npm ecosystem compromises.
 #
-# If an urgent security fix requires installing a package before the 1-day
-# window has passed, add only that package to `minimumReleaseAgeExclude` and
+# If you absolutely need to install a package before the 1-day window has
+# passed (e.g. an urgent security bugfix), you can add it to the
+# `minimumReleaseAgeExclude` allowlist below. Only consider doing this for
+# packages released by trusted organizations with an impeccable security
+# posture (e.g. Replit packsges, react from Meta, typescript from Microsoft). Even then,
 # remove the exclusion once the 1-day window has passed.
 #
 # Example:
@@ -23,6 +26,13 @@
 #
 # ============================================================================
 minimumReleaseAge: 1440
+
+minimumReleaseAgeExclude:
+  # Exclude @replit scoped packages from the minimum release age check.
+  # These are published by Replit and trusted — the supply-chain attack vector
+  # this setting guards against does not apply to our own packages.
+  - '@replit/*'
+  - stripe-replit-sync
 
 packages:
   - artifacts/*
@@ -60,6 +70,7 @@ onlyBuiltDependencies:
   - unrs-resolver
 
 overrides:
+  # replit uses linux-x64 only, we can exclude all other platforms
   '@esbuild-kit/esm-loader': npm:tsx@^4.21.0
   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-arm64': '-'
   '@expo/ngrok-bin>@expo/ngrok-bin-darwin-x64': '-'

@@ -1,16 +1,8 @@
 import { cache } from "./cache";
 import { fetchNseApi, fetchNseArchiveCsv } from "./nse";
-import {
-  ExpiringSessionCache,
-  fetchWithSessionRetry,
-} from "./yahoo-session";
 
 const YF_BASE = "https://query1.finance.yahoo.com";
 const YF_BASE2 = "https://query2.finance.yahoo.com";
-const yahooSessionCache = new ExpiringSessionCache<{
-  crumb: string;
-  cookie: string;
-}>(30 * 60 * 1000);
 
 const HEADERS = {
   "User-Agent":
@@ -263,82 +255,13 @@ export async function fetchIndianEquityScreenerQuotes(
   }
 }
 
-export async function fetchIndianEquityTop250Quotes(
-  exchange: "NSE" | "BSE" = "NSE",
-): Promise<YFQuote[]> {
-  const key = `${exchange}:top250`;
-  const cached = indianEquityQuotesCache.get(key);
-  if (cached && cached.expiresAt > Date.now()) return cached.quotes;
-  const pending = indianEquityQuotesRequests.get(key);
-  if (pending) return pending;
-
-  const request = loadIndianEquityScreenerQuotes(exchange, true);
-  indianEquityQuotesRequests.set(key, request);
-  try {
-    const quotes = await request;
-    indianEquityQuotesCache.set(key, {
-      quotes,
-      expiresAt: Date.now() + 15 * 60 * 1000,
-    });
-    return quotes;
-  } finally {
-    indianEquityQuotesRequests.delete(key);
-  }
-}
-
-export async function fetchPortfolioAllocationQuotes(
-  symbols: string[],
-): Promise<YFQuote[]> {
-  if (symbols.length === 0) return [];
-  const quotes: YFQuote[] = [];
-
-  for (let offset = 0; offset < symbols.length; offset += 20) {
-    const batch = symbols.slice(offset, offset + 20);
-    const response = await fetchWithYahooSession((auth) => ({
-      url: `${YF_BASE}/v7/finance/quote?symbols=${encodeURIComponent(batch.join(","))}&lang=en-US&region=IN${auth ? `&crumb=${encodeURIComponent(auth.crumb)}` : ""}`,
-      init: {
-        headers: { ...HEADERS, ...(auth ? { Cookie: auth.cookie } : {}) },
-        signal: AbortSignal.timeout(15_000),
-      },
-    }));
-    if (!response.ok) {
-      throw new Error(
-        `Yahoo Finance portfolio metadata failed with status ${response.status}`,
-      );
-    }
-
-    const data = (await response.json()) as {
-      quoteResponse?: {
-        result?: Record<string, unknown>[];
-        error?: { description?: string };
-      };
-    };
-    const results = data.quoteResponse?.result;
-    if (!Array.isArray(results)) {
-      throw new Error(
-        data.quoteResponse?.error?.description ??
-          "Yahoo Finance returned invalid portfolio metadata",
-      );
-    }
-    for (const result of results) {
-      if (typeof result.symbol !== "string") continue;
-      quotes.push({
-        symbol: result.symbol,
-        marketCap:
-          typeof result.marketCap === "number" ? result.marketCap : undefined,
-        sector: typeof result.sector === "string" ? result.sector : undefined,
-        industry:
-          typeof result.industry === "string" ? result.industry : undefined,
-      });
-    }
-  }
-  return quotes;
-}
-
 async function loadIndianEquityScreenerQuotes(
   exchange: "NSE" | "BSE",
-  top250Only = false,
 ): Promise<YFQuote[]> {
+  const auth = await getYFCrumb();
+  if (!auth) throw new Error("Unable to authenticate Yahoo Finance screener");
+  const { crumb, cookie } = auth;
+
   const fields = [
     "symbol",
     "shortName",
@@ -360,38 +283,36 @@ async function loadIndianEquityScreenerQuotes(
     "fiftyTwoWeekHigh",
     "fiftyTwoWeekLow",
   ].join(",");
+  const url = `${YF_BASE2}/v1/finance/screener?formatted=false&lang=en-US&region=IN&crumb=${encodeURIComponent(crumb)}&fields=${encodeURIComponent(fields)}`;
   const batchSize = 250;
 
   async function fetchPage(offset: number): Promise<{
     total: number;
     quotes: YFQuote[];
   }> {
-    const response = await fetchWithYahooSession((auth) => ({
-      url: `${YF_BASE2}/v1/finance/screener?formatted=false&lang=en-US&region=IN&crumb=${encodeURIComponent(auth?.crumb ?? "")}&fields=${encodeURIComponent(fields)}`,
-      init: {
-        method: "POST",
-        headers: {
-          ...HEADERS,
-          ...(auth ? { Cookie: auth.cookie } : {}),
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          size: batchSize,
-          offset,
-          sortField: "intradaymarketcap",
-          sortType: "DESC",
-          quoteType: "EQUITY",
-          query: {
-            operator: "and",
-            operands: [
-              { operator: "eq", operands: ["region", "in"] },
-              { operator: "eq", operands: ["exchange", exchange === "NSE" ? "NSI" : "BSE"] },
-            ],
-          },
-        }),
-        signal: AbortSignal.timeout(15_000),
+    const response = await upstreamFetch(url, {
+      method: "POST",
+      headers: {
+        ...HEADERS,
+        Cookie: cookie,
+        "Content-Type": "application/json",
       },
-    }));
+      body: JSON.stringify({
+        size: batchSize,
+        offset,
+        sortField: "intradaymarketcap",
+        sortType: "DESC",
+        quoteType: "EQUITY",
+        query: {
+          operator: "and",
+          operands: [
+            { operator: "eq", operands: ["region", "in"] },
+            { operator: "eq", operands: ["exchange", exchange === "NSE" ? "NSI" : "BSE"] },
+          ],
+        },
+      }),
+      signal: AbortSignal.timeout(15_000),
+    });
     if (!response.ok) {
       throw new Error(`Yahoo screener failed with status ${response.status}`);
     }
@@ -414,22 +335,6 @@ async function loadIndianEquityScreenerQuotes(
   }
 
   const firstPage = await fetchPage(0);
-  const isExchangeSymbol = (quote: YFQuote) =>
-    exchange === "NSE"
-      ? /\.(NS)$/i.test(quote.symbol)
-      : /\.(BO)$/i.test(quote.symbol);
-  if (top250Only) {
-    const topQuotes = new Map(
-      firstPage.quotes
-        .filter(isExchangeSymbol)
-        .map((quote) => [quote.symbol, quote]),
-    );
-    if (topQuotes.size === 0) {
-      throw new Error(`Yahoo screener returned no ${exchange} equity quotes`);
-    }
-    return [...topQuotes.values()];
-  }
-
   const offsets = Array.from(
     { length: Math.ceil(firstPage.total / batchSize) - 1 },
     (_, index) => (index + 1) * batchSize,
@@ -442,7 +347,11 @@ async function loadIndianEquityScreenerQuotes(
 
   const quotes = [firstPage, ...pages].flatMap((page) => page.quotes);
   const uniqueQuotes = new Map(
-    quotes.filter(isExchangeSymbol).map((quote) => [quote.symbol, quote]),
+    quotes
+      .filter((quote) =>
+        exchange === "NSE" ? /\.(NS)$/i.test(quote.symbol) : /\.(BO)$/i.test(quote.symbol),
+      )
+      .map((quote) => [quote.symbol, quote]),
   );
 
   if (uniqueQuotes.size === 0) {
@@ -523,15 +432,8 @@ export interface YFSummary {
   };
 }
 
-interface YahooAuth {
-  crumb: string;
-  cookie: string;
-}
-
-interface YahooRequest {
-  url: string;
-  init?: RequestInit;
-}
+let _crumb: string | null = null;
+let _cookies: string | null = null;
 
 function buildYFCookieHeader(setCookieHeader: string | null): string {
   if (!setCookieHeader) return "";
@@ -542,45 +444,34 @@ function buildYFCookieHeader(setCookieHeader: string | null): string {
     .join("; ");
 }
 
-async function getYFCrumb(): Promise<YahooAuth | null> {
-  return yahooSessionCache.get(async () => {
-    try {
-      const pageRes = await upstreamFetch("https://fc.yahoo.com/", {
-        headers: HEADERS,
-        redirect: "manual",
-      });
-      const setCookieHeader = pageRes.headers.get("set-cookie") ?? "";
-      const cookieStr = buildYFCookieHeader(setCookieHeader);
-      if (!cookieStr) return null;
+async function getYFCrumb(): Promise<{ crumb: string; cookie: string } | null> {
+  if (_crumb && _cookies) return { crumb: _crumb, cookie: _cookies };
 
-      const crumbRes = await upstreamFetch(
-        "https://query2.finance.yahoo.com/v1/test/getcrumb",
-        {
-          headers: { ...HEADERS, Cookie: cookieStr },
-        },
-      );
-      if (!crumbRes.ok) return null;
-      const crumb = (await crumbRes.text()).trim();
-      if (!crumb || crumb.startsWith("{")) return null;
+  try {
+    const pageRes = await upstreamFetch("https://fc.yahoo.com/", {
+      headers: HEADERS,
+      redirect: "manual",
+    });
+    const setCookieHeader = pageRes.headers.get("set-cookie") ?? "";
+    const cookieStr = buildYFCookieHeader(setCookieHeader);
+    if (!cookieStr) return null;
 
-      return { crumb, cookie: cookieStr };
-    } catch {
-      return null;
-    }
-  });
-}
+    const crumbRes = await upstreamFetch(
+      "https://query2.finance.yahoo.com/v1/test/getcrumb",
+      {
+        headers: { ...HEADERS, Cookie: cookieStr },
+      },
+    );
+    if (!crumbRes.ok) return null;
+    const crumb = (await crumbRes.text()).trim();
+    if (!crumb || crumb.startsWith("{")) return null;
 
-async function fetchWithYahooSession(
-  createRequest: (auth: YahooAuth | null) => YahooRequest,
-): Promise<Response> {
-  return fetchWithSessionRetry(
-    getYFCrumb,
-    (auth) => yahooSessionCache.invalidate(auth),
-    (auth) => {
-      const request = createRequest(auth);
-      return upstreamFetch(request.url, request.init);
-    },
-  );
+    _crumb = crumb;
+    _cookies = cookieStr;
+    return { crumb, cookie: cookieStr };
+  } catch {
+    return null;
+  }
 }
 
 export async function fetchSummary(symbol: string): Promise<YFSummary> {
@@ -593,10 +484,13 @@ export async function fetchSummary(symbol: string): Promise<YFSummary> {
   ].join(",");
 
   async function fetchQuoteFallback(): Promise<YFSummary> {
-    const res = await fetchWithYahooSession((auth) => ({
-      url: `${YF_BASE}/v7/finance/quote?symbols=${encodeURIComponent(symbol)}&lang=en-US&region=IN${auth ? `&crumb=${encodeURIComponent(auth.crumb)}` : ""}`,
-      init: { headers: { ...HEADERS, ...(auth ? { Cookie: auth.cookie } : {}) } },
-    }));
+    const auth = await getYFCrumb();
+    const crumb = auth?.crumb;
+    const cookie = auth?.cookie ?? "";
+    const url = `${YF_BASE}/v7/finance/quote?symbols=${encodeURIComponent(symbol)}&lang=en-US&region=IN${crumb ? `&crumb=${encodeURIComponent(crumb)}` : ""}`;
+    const res = await upstreamFetch(url, {
+      headers: { ...HEADERS, ...(cookie ? { Cookie: cookie } : {}) },
+    });
     if (!res.ok) return {};
     const data = (await res.json()) as {
       quoteResponse?: { result?: Record<string, unknown>[] };
@@ -656,16 +550,13 @@ export async function fetchSummary(symbol: string): Promise<YFSummary> {
 
   try {
     const auth = await getYFCrumb();
-    if (auth) {
-      const res = await fetchWithYahooSession((session) => ({
-        url: `${YF_BASE}/v10/finance/quoteSummary/${encodeURIComponent(symbol)}?modules=${modules}&crumb=${encodeURIComponent(session?.crumb ?? "")}`,
-        init: {
-          headers: {
-            ...HEADERS,
-            ...(session ? { Cookie: session.cookie } : {}),
-          },
-        },
-      }));
+    const crumb = auth?.crumb;
+    const cookie = auth?.cookie ?? "";
+    if (crumb) {
+      const url = `${YF_BASE}/v10/finance/quoteSummary/${encodeURIComponent(symbol)}?modules=${modules}&crumb=${encodeURIComponent(crumb)}`;
+      const res = await upstreamFetch(url, {
+        headers: { ...HEADERS, ...(cookie ? { Cookie: cookie } : {}) },
+      });
       if (res.ok) {
         const data = (await res.json()) as {
           quoteSummary?: { result?: YFSummary[] };

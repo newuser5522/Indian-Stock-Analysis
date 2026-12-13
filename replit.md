@@ -16,8 +16,9 @@ A full-stack Next.js 15 App Router app for Indian stock market analytics. Covers
 Import this repository into Vercel as a pnpm monorepo. Set the project **Root
 Directory** to `artifacts/nextjs-screener`, keep the **Next.js** framework preset,
 and enable **Include source files outside of the Root Directory in the Build Step**
-so the app can import the `lib/db` workspace package. Use Node.js 24 and let
-Vercel detect the pnpm workspace and Next.js build.
+so the app can import the `lib/db` workspace package. Use Node.js 24. Let Vercel
+detect the pnpm workspace and Next.js build; no Netlify build plugin or custom
+output directory is needed.
 
 Configure these values in Vercel Project Settings → Environment Variables (Production
 and Preview as appropriate): `DATABASE_URL`, `AUTH_SECRET`, `AUTH_ADMIN_EMAIL`,

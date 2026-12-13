@@ -19,6 +19,7 @@ import {
   Cell,
   Tooltip,
   ResponsiveContainer,
+  Legend,
   BarChart,
   Bar,
   XAxis,
@@ -39,10 +40,6 @@ import {
 import { toast } from "sonner";
 import { calculatePortfolioCagr } from "@/lib/portfolio-cagr";
 import { csvRecords } from "@/lib/csv";
-import {
-  buildPortfolioPnlChartData,
-  getPortfolioAllocationValues,
-} from "@/lib/portfolio-allocation";
 
 interface Holding {
   id: number;
@@ -78,22 +75,14 @@ interface PortfolioNewsItem {
   uuid: string;
   title: string;
   publisher: string;
-  link?: string;
+  link: string;
   providerPublishTime: number;
   portfolioSymbol: string;
-  sourceType?: "news" | "filing" | "mcx-news";
-  summary?: string;
 }
 interface PortfolioNewsResponse {
   items: PortfolioNewsItem[];
   unavailableSymbols: string[];
   omittedSymbols: string[];
-  unavailableSources: string[];
-}
-interface AllocationMetadata {
-  id: number;
-  sector: string;
-  marketCapCategory: string;
 }
 
 const PIE_COLORS = [
@@ -124,14 +113,11 @@ function fmtL(n: number | null | undefined): string {
 }
 
 type Tab = "holdings" | "risk" | "allocation" | "news";
-type AllocationView = "sector" | "market-cap";
 
 export default function PortfolioPage() {
   const qc = useQueryClient();
   const [showAdd, setShowAdd] = useState(false);
   const [tab, setTab] = useState<Tab>("holdings");
-  const [allocationView, setAllocationView] =
-    useState<AllocationView>("sector");
   const [portfolioId, setPortfolioId] = useState(1);
   const [newPortfolioName, setNewPortfolioName] = useState("");
   const [editing, setEditing] = useState<Holding | null>(null);
@@ -143,9 +129,7 @@ export default function PortfolioPage() {
   });
   const [searchQ, setSearchQ] = useState("");
   const [searchResults, setSearchResults] = useState<SearchResult[]>([]);
-  const [searchType, setSearchType] = useState<"stock" | "mutual-fund">(
-    "stock",
-  );
+  const [searchType, setSearchType] = useState<"stock" | "mutual-fund">("stock");
   const [selected, setSelected] = useState<SearchResult | null>(null);
   const [form, setForm] = useState({
     quantity: "",
@@ -174,32 +158,20 @@ export default function PortfolioPage() {
         body: JSON.stringify({ portfolioId, holdings }),
       });
       const result = await response.json();
-      if (!response.ok)
-        throw new Error(result.error ?? "Could not import portfolio CSV");
+      if (!response.ok) throw new Error(result.error ?? "Could not import portfolio CSV");
       qc.invalidateQueries({ queryKey: ["portfolio", portfolioId] });
       qc.invalidateQueries({ queryKey: ["portfolio-risk", portfolioId] });
-      qc.invalidateQueries({
-        queryKey: ["portfolio-allocation-metadata", portfolioId],
-      });
-      toast.success(
-        `CSV imported: ${result.added} added, ${result.updated} updated`,
-      );
+      toast.success(`CSV imported: ${result.added} added, ${result.updated} updated`);
     } catch (error) {
-      toast.error(
-        error instanceof Error
-          ? error.message
-          : "Could not import portfolio CSV",
-      );
+      toast.error(error instanceof Error ? error.message : "Could not import portfolio CSV");
     } finally {
       setIsImportingCsv(false);
     }
   }
 
-  const {
-    data: portfolios = [],
-    isError: portfoliosError,
-    error: portfoliosQueryError,
-  } = useQuery<PortfolioGroup[]>({
+  const { data: portfolios = [], isError: portfoliosError, error: portfoliosQueryError } = useQuery<
+    PortfolioGroup[]
+  >({
     queryKey: ["portfolio-collections"],
     queryFn: async () => {
       const response = await fetch(apiUrl("/portfolio/collections"));
@@ -295,41 +267,6 @@ export default function PortfolioPage() {
     staleTime: 5 * 60_000,
   });
 
-  const {
-    data: allocationMetadata = [],
-    isLoading: isAllocationLoading,
-    isError: isAllocationError,
-    error: allocationQueryError,
-  } = useQuery<AllocationMetadata[]>({
-    queryKey: ["portfolio-allocation-metadata", portfolioId],
-    queryFn: async () => {
-      const response = await fetch(
-        apiUrl(`/portfolio?portfolioId=${portfolioId}&metadata=allocation`),
-      );
-      const body: unknown = await response.json();
-      if (!response.ok) {
-        const message =
-          typeof body === "object" &&
-          body !== null &&
-          "error" in body &&
-          typeof body.error === "string"
-            ? body.error
-            : `Allocation metadata unavailable (HTTP ${response.status})`;
-        throw new Error(message);
-      }
-      if (!Array.isArray(body)) {
-        throw new Error("Portfolio allocation API returned invalid data");
-      }
-      return body as AllocationMetadata[];
-    },
-    enabled:
-      tab === "allocation" &&
-      !isLoading &&
-      !holdingsError &&
-      holdings.length > 0,
-    staleTime: 15 * 60_000,
-  });
-
   const addMutation = useMutation({
     mutationFn: async (body: object) => {
       const response = await fetch(apiUrl("/portfolio"), {
@@ -349,9 +286,6 @@ export default function PortfolioPage() {
       qc.invalidateQueries({ queryKey: ["portfolio", portfolioId] });
       qc.invalidateQueries({ queryKey: ["portfolio-risk", portfolioId] });
       qc.invalidateQueries({ queryKey: ["portfolio-news", portfolioId] });
-      qc.invalidateQueries({
-        queryKey: ["portfolio-allocation-metadata", portfolioId],
-      });
       setShowAdd(false);
       setSelected(null);
       setForm({ quantity: "", avgPrice: "", purchaseDate: "", notes: "" });
@@ -386,9 +320,6 @@ export default function PortfolioPage() {
       qc.invalidateQueries({ queryKey: ["portfolio", portfolioId] });
       qc.invalidateQueries({ queryKey: ["portfolio-risk", portfolioId] });
       qc.invalidateQueries({ queryKey: ["portfolio-news", portfolioId] });
-      qc.invalidateQueries({
-        queryKey: ["portfolio-allocation-metadata", portfolioId],
-      });
       toast.success("Removed");
     },
     onError: (error: Error) => toast.error(error.message),
@@ -412,9 +343,6 @@ export default function PortfolioPage() {
       qc.invalidateQueries({ queryKey: ["portfolio", portfolioId] });
       qc.invalidateQueries({ queryKey: ["portfolio-risk", portfolioId] });
       qc.invalidateQueries({ queryKey: ["portfolio-news", portfolioId] });
-      qc.invalidateQueries({
-        queryKey: ["portfolio-allocation-metadata", portfolioId],
-      });
       setEditing(null);
       toast.success("Holding updated");
     },
@@ -519,7 +447,8 @@ export default function PortfolioPage() {
     addMutation.mutate({
       symbol: selected.symbol,
       name: selected.shortname,
-      exchange: selected.assetType === "mutual-fund" ? "MF" : selected.exchDisp,
+      exchange:
+        selected.assetType === "mutual-fund" ? "MF" : selected.exchDisp,
       quantity: parseFloat(form.quantity),
       avgPrice: parseFloat(form.avgPrice),
       purchaseDate: form.purchaseDate || null,
@@ -557,47 +486,29 @@ export default function PortfolioPage() {
     ? calculatePortfolioCagr(holdings, new Date())
     : null;
 
-  const allocationMetadataById = new Map(
-    allocationMetadata.map((metadata) => [metadata.id, metadata]),
-  );
-  const allocationValuation = getPortfolioAllocationValues(
-    holdings.map((holding) => ({
-      currentValue: holding.currentValue ?? null,
-      invested: holding.invested,
-    })),
-  );
-  const allocationGroups = new Map<string, { value: number; count: number }>();
-  for (const [index, h] of holdings.entries()) {
-    const metadata = allocationMetadataById.get(h.id);
-    const fallback = h.exchange === "MF" ? "Mutual Funds" : "Unclassified";
-    const name =
-      (allocationView === "sector"
-        ? metadata?.sector
-        : metadata?.marketCapCategory) || fallback;
-    const group = allocationGroups.get(name) ?? { value: 0, count: 0 };
-    group.value += allocationValuation.values[index];
-    group.count += 1;
-    allocationGroups.set(name, group);
-  }
-  const allocationTotal = [...allocationGroups.values()].reduce(
-    (total, group) => total + group.value,
+  // Allocation by exchange/sector
+  const allocationTotal = holdings.reduce(
+    (sum, holding) => sum + (holding.currentValue ?? holding.invested),
     0,
   );
-  const allocationData = [...allocationGroups.entries()]
-    .map(([name, group]) => ({
-      name,
-      ...group,
-      percent: allocationTotal > 0 ? (group.value / allocationTotal) * 100 : 0,
-    }))
-    .sort((a, b) => b.value - a.value);
+  const sectorMap: Record<string, number> = {};
+  for (const h of holdings) {
+    const sector = h.exchange === "MF" ? "Mutual Funds" : h.exchange || "Other";
+    sectorMap[sector] =
+      (sectorMap[sector] ?? 0) + (h.currentValue ?? h.invested);
+  }
+  const pieData = Object.entries(sectorMap).map(([name, value]) => ({
+    name,
+    value,
+  }));
 
   // PnL bar chart data
-  const pnlBarData = buildPortfolioPnlChartData(
-    holdings.map((holding) => ({
-      name: displaySymbol(holding.symbol),
-      pnlPct: holding.pnlPct,
-    })),
-  );
+  const pnlBarData = holdings
+    .map((h) => ({
+      name: displaySymbol(h.symbol),
+      pnlPct: h.pnlPct ?? 0,
+    }))
+    .sort((a, b) => b.pnlPct - a.pnlPct);
 
   const statCard = (
     label: string,
@@ -706,8 +617,7 @@ export default function PortfolioPage() {
         </label>
       </div>
       <p className="text-xs text-muted-foreground">
-        CSV columns: symbol, quantity, avg_price; optional: exchange, name,
-        purchase_date, notes. Existing holdings will be updated.
+        CSV columns: symbol, quantity, avg_price; optional: exchange, name, purchase_date, notes. Existing holdings will be updated.
       </p>
       {portfoliosError && (
         <div
@@ -782,9 +692,7 @@ export default function PortfolioPage() {
                   aria-label="Instrument type"
                   value={searchType}
                   onChange={(event) => {
-                    setSearchType(
-                      event.target.value as "stock" | "mutual-fund",
-                    );
+                    setSearchType(event.target.value as "stock" | "mutual-fund");
                     setSearchResults([]);
                   }}
                   className="h-10 rounded-md border bg-background px-3 text-sm"
@@ -862,22 +770,14 @@ export default function PortfolioPage() {
               <div className="grid gap-3 grid-cols-2 sm:grid-cols-4">
                 <div>
                   <label className="text-xs text-muted-foreground block mb-1">
-                    {selected.assetType === "mutual-fund"
-                      ? "Units *"
-                      : "Quantity *"}
+                    {selected.assetType === "mutual-fund" ? "Units *" : "Quantity *"}
                   </label>
                   <Input
                     type="number"
-                    min={
-                      selected.assetType === "mutual-fund" ? "0.0001" : "0.01"
-                    }
-                    step={
-                      selected.assetType === "mutual-fund" ? "0.0001" : "0.01"
-                    }
+                    min={selected.assetType === "mutual-fund" ? "0.0001" : "0.01"}
+                    step={selected.assetType === "mutual-fund" ? "0.0001" : "0.01"}
                     placeholder={
-                      selected.assetType === "mutual-fund"
-                        ? "e.g. 12.345"
-                        : "e.g. 10"
+                      selected.assetType === "mutual-fund" ? "e.g. 12.345" : "e.g. 10"
                     }
                     value={form.quantity}
                     onChange={(e) =>
@@ -895,11 +795,7 @@ export default function PortfolioPage() {
                     type="number"
                     min="0.01"
                     step="0.01"
-                    placeholder={
-                      selected.assetType === "mutual-fund"
-                        ? "e.g. 85.25"
-                        : "e.g. 2500"
-                    }
+                    placeholder={selected.assetType === "mutual-fund" ? "e.g. 85.25" : "e.g. 2500"}
                     value={form.avgPrice}
                     onChange={(e) =>
                       setForm((f) => ({ ...f, avgPrice: e.target.value }))
@@ -1049,7 +945,7 @@ export default function PortfolioPage() {
             {t === "risk"
               ? "Risk Analytics"
               : t === "news"
-                ? "News & Updates"
+                ? "Portfolio News"
                 : t.charAt(0).toUpperCase() + t.slice(1)}
           </button>
         ))}
@@ -1302,195 +1198,108 @@ export default function PortfolioPage() {
 
       {/* Allocation tab */}
       {tab === "allocation" && (
-        <section className="space-y-4">
-          <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-            <div>
-              <h2 className="text-base font-semibold">Portfolio Allocation</h2>
-              <p className="text-xs text-muted-foreground mt-1">
-                See how your portfolio is distributed across sectors and market
-                caps. Values use {allocationValuation.basis === "market-value"
-                  ? "market value"
-                  : "invested cost"} consistently.
-              </p>
+        <div className="grid gap-4 lg:grid-cols-2">
+          <div className="rounded-lg border bg-card p-4">
+            <h3 className="font-semibold text-sm mb-4">Asset Allocation</h3>
+            {holdings.length === 0 ? (
+              <div className="h-48 flex items-center justify-center text-muted-foreground text-xs">
+                No data
+              </div>
+            ) : (
+              <ResponsiveContainer width="100%" height={220}>
+                <PieChart>
+                  <Pie
+                    data={pieData}
+                    cx="50%"
+                    cy="50%"
+                    innerRadius={55}
+                    outerRadius={85}
+                    dataKey="value"
+                    paddingAngle={2}
+                  >
+                    {pieData.map((_, i) => (
+                      <Cell key={i} fill={PIE_COLORS[i % PIE_COLORS.length]} />
+                    ))}
+                  </Pie>
+                  <Tooltip
+                    formatter={(v: number) => [
+                      `₹${(v / 100000).toFixed(2)}L`,
+                      "",
+                    ]}
+                    contentStyle={{
+                      backgroundColor: "hsl(222,47%,10%)",
+                      border: "1px solid hsl(217,33%,17%)",
+                      borderRadius: 6,
+                      fontSize: 11,
+                    }}
+                  />
+                  <Legend iconSize={8} wrapperStyle={{ fontSize: 10 }} />
+                </PieChart>
+              </ResponsiveContainer>
+            )}
+          </div>
+          <div className="rounded-lg border bg-card p-4">
+            <h3 className="font-semibold text-sm mb-4">Holdings Breakdown</h3>
+            <div className="space-y-2">
+              {holdings.map((h) => {
+                const weight =
+                  allocationTotal > 0
+                    ? ((h.currentValue ?? h.invested) / allocationTotal) * 100
+                    : 0;
+                return (
+                  <div key={h.id} className="flex items-center gap-3">
+                    <div className="flex-1 min-w-0">
+                      <div className="flex justify-between text-xs mb-1">
+                        <span className="font-semibold">
+                          {displaySymbol(h.symbol)}
+                        </span>
+                        <span className="text-muted-foreground">
+                          {weight.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="h-1.5 rounded-full bg-muted overflow-hidden">
+                        <div
+                          className="h-full rounded-full bg-primary"
+                          style={{ width: `${weight}%` }}
+                        />
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
-            <div
-              className="inline-flex w-fit rounded-lg border bg-muted/40 p-1"
-              role="group"
-              aria-label="Allocation view"
-            >
-              {(
-                [
-                  ["sector", "Sector Allocation"],
-                  ["market-cap", "MCap Allocation"],
-                ] as const
-              ).map(([view, label]) => (
-                <button
-                  key={view}
-                  type="button"
-                  aria-pressed={allocationView === view}
-                  onClick={() => setAllocationView(view)}
-                  className={`rounded-md px-3 py-1.5 text-xs font-medium transition-colors ${
-                    allocationView === view
-                      ? "bg-background text-foreground shadow-sm"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
+            <div className="mt-4 pt-3 border-t space-y-2">
+              <div className="flex justify-between text-xs">
+                <span className="text-muted-foreground">P&L</span>
+                <span
+                  className={
+                    totalPnl == null
+                      ? "text-muted-foreground"
+                      : changeColor(totalPnl)
+                  }
                 >
-                  {label}
-                </button>
-              ))}
+                  {totalPnl == null
+                    ? "—"
+                    : `${totalPnl >= 0 ? "+" : ""}₹${fmt(totalPnl, 0)}`}
+                </span>
+              </div>
+              <div className="flex justify-between text-xs">
+                <span className="text-muted-foreground">Overall Return</span>
+                <span
+                  className={
+                    totalPnlPct == null
+                      ? "text-muted-foreground"
+                      : changeColor(totalPnlPct)
+                  }
+                >
+                  {totalPnlPct == null
+                    ? "—"
+                    : `${totalPnlPct >= 0 ? "+" : ""}${fmt(totalPnlPct)}%`}
+                </span>
+              </div>
             </div>
           </div>
-
-          {isLoading ? (
-            <div className="rounded-lg border bg-card p-10 text-center text-sm text-muted-foreground">
-              Loading portfolio holdings…
-            </div>
-          ) : holdingsError ? (
-            <div
-              role="alert"
-              className="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive"
-            >
-              {holdingsQueryError instanceof Error
-                ? holdingsQueryError.message
-                : "Portfolio holdings could not be loaded."}
-            </div>
-          ) : holdings.length === 0 ? (
-            <div className="rounded-lg border bg-card p-10 text-center text-sm text-muted-foreground">
-              Add holdings to this portfolio to see allocation.
-            </div>
-          ) : isAllocationLoading ? (
-            <div className="rounded-lg border bg-card p-10 text-center text-sm text-muted-foreground">
-              Loading allocation data…
-            </div>
-          ) : isAllocationError ? (
-            <div
-              role="alert"
-              className="rounded-lg border border-destructive/40 bg-destructive/5 p-4 text-sm text-destructive"
-            >
-              {allocationQueryError instanceof Error
-                ? allocationQueryError.message
-                : "Portfolio allocation data could not be loaded."}
-            </div>
-          ) : (
-            <>
-              <div className="grid gap-4 lg:grid-cols-2">
-                <div className="rounded-lg border bg-card p-4">
-                  <div className="mb-2 flex items-start justify-between gap-3">
-                    <div>
-                      <h3 className="font-semibold text-sm">
-                        {allocationView === "sector"
-                          ? "Sector Allocation"
-                          : "MCap Allocation"}
-                      </h3>
-                      <p className="mt-1 text-xs text-muted-foreground">
-                        {holdings.length} holdings
-                      </p>
-                    </div>
-                    <span className="text-sm font-semibold">
-                      {fmtL(allocationTotal)}
-                    </span>
-                  </div>
-                  {allocationTotal > 0 ? (
-                    <ResponsiveContainer width="100%" height={240}>
-                      <PieChart>
-                        <Pie
-                          data={allocationData}
-                          cx="50%"
-                          cy="50%"
-                          innerRadius={65}
-                          outerRadius={95}
-                          dataKey="value"
-                          paddingAngle={2}
-                        >
-                          {allocationData.map((entry, index) => (
-                            <Cell
-                              key={entry.name}
-                              fill={PIE_COLORS[index % PIE_COLORS.length]}
-                            />
-                          ))}
-                        </Pie>
-                        <Tooltip
-                          formatter={(value: number) => [fmtL(value), "Value"]}
-                          contentStyle={{
-                            backgroundColor: "hsl(222,47%,10%)",
-                            border: "1px solid hsl(217,33%,17%)",
-                            borderRadius: 6,
-                            fontSize: 11,
-                          }}
-                        />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  ) : (
-                    <div className="h-60 flex items-center justify-center text-sm text-muted-foreground">
-                      No portfolio value available.
-                    </div>
-                  )}
-                </div>
-
-                <div className="rounded-lg border bg-card p-4">
-                  <div className="mb-4 flex items-center justify-between gap-3">
-                    <h3 className="font-semibold text-sm">
-                      {allocationView === "sector"
-                        ? "Sector Breakdown"
-                        : "Market Cap Breakdown"}
-                    </h3>
-                    <span className="text-xs text-muted-foreground">
-                      {allocationData.length} groups
-                    </span>
-                  </div>
-                  <div className="max-h-80 space-y-4 overflow-y-auto pr-1">
-                    {allocationData.map((entry, index) => (
-                      <div key={entry.name} className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-3 text-xs">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span
-                              className="h-2.5 w-2.5 shrink-0 rounded-sm"
-                              style={{
-                                backgroundColor:
-                                  PIE_COLORS[index % PIE_COLORS.length],
-                              }}
-                            />
-                            <div className="min-w-0">
-                              <p className="truncate font-medium">
-                                {entry.name}
-                              </p>
-                              <p className="text-muted-foreground">
-                                {entry.count}{" "}
-                                {entry.count === 1 ? "holding" : "holdings"}
-                              </p>
-                            </div>
-                          </div>
-                          <div className="shrink-0 text-right">
-                            <p className="font-medium">{fmtL(entry.value)}</p>
-                            <p className="text-muted-foreground">
-                              {entry.percent.toFixed(1)}%
-                            </p>
-                          </div>
-                        </div>
-                        <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-                          <div
-                            className="h-full rounded-full"
-                            style={{
-                              width: `${Math.min(entry.percent, 100)}%`,
-                              backgroundColor:
-                                PIE_COLORS[index % PIE_COLORS.length],
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              </div>
-              <p className="text-xs text-muted-foreground">
-                Sector labels use available market data. Market-cap bands are
-                estimated from current exchange rankings (top 100 Large Cap,
-                next 150 Mid Cap, then Small Cap). Mutual funds are grouped
-                separately; fund look-through is not included.
-              </p>
-            </>
-          )}
-        </section>
+        </div>
       )}
 
       {tab === "news" && (
@@ -1515,64 +1324,45 @@ export default function PortfolioPage() {
           ) : (
             <>
               {portfolioNews?.unavailableSymbols.length ||
-              portfolioNews?.omittedSymbols.length ||
-              portfolioNews?.unavailableSources.length ? (
+              portfolioNews?.omittedSymbols.length ? (
                 <div
                   role="status"
                   className="rounded-lg border bg-muted/30 p-3 text-xs text-muted-foreground"
                 >
                   {portfolioNews.unavailableSymbols.length > 0 &&
                     `News is unavailable for ${portfolioNews.unavailableSymbols.map(displaySymbol).join(", ")}. `}
-                  {portfolioNews.unavailableSources.length > 0 &&
-                    `Could not load ${portfolioNews.unavailableSources.join(", ")}. `}
                   {portfolioNews.omittedSymbols.length > 0 &&
                     `Showing up to 40 of ${new Set(holdings.map(({ symbol }) => symbol)).size} portfolio stocks; ${portfolioNews.omittedSymbols.length} were not queried.`}
                 </div>
               ) : null}
               {portfolioNews?.items.length ? (
                 <div className="divide-y rounded-lg border bg-card">
-                  {portfolioNews.items.map((item) => {
-                    const content = (
-                      <>
-                        <div className="mb-1 flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
-                          <span className="rounded bg-primary/10 px-1.5 py-0.5 text-primary">
-                            {displaySymbol(item.portfolioSymbol)}
-                          </span>
-                          <span>{item.publisher}</span>
-                          <span>
-                            {new Date(
-                              item.providerPublishTime * 1000,
-                            ).toLocaleString("en-IN")}
-                          </span>
-                        </div>
-                        <div className="text-sm font-semibold">{item.title}</div>
-                        {item.summary && (
-                          <div className="mt-1 text-xs text-muted-foreground">
-                            {item.summary}
-                          </div>
-                        )}
-                      </>
-                    );
-                    return item.link ? (
-                      <a
-                        key={item.uuid}
-                        href={item.link}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="block p-4 transition-colors hover:bg-accent/30"
-                      >
-                        {content}
-                      </a>
-                    ) : (
-                      <article key={item.uuid} className="p-4">
-                        {content}
-                      </article>
-                    );
-                  })}
+                  {portfolioNews.items.map((item) => (
+                    <a
+                      key={item.uuid}
+                      href={item.link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block p-4 transition-colors hover:bg-accent/30"
+                    >
+                      <div className="mb-1 flex flex-wrap items-center gap-2 text-[10px] text-muted-foreground">
+                        <span className="rounded bg-primary/10 px-1.5 py-0.5 text-primary">
+                          {displaySymbol(item.portfolioSymbol)}
+                        </span>
+                        <span>{item.publisher}</span>
+                        <span>
+                          {new Date(
+                            item.providerPublishTime * 1000,
+                          ).toLocaleString("en-IN")}
+                        </span>
+                      </div>
+                      <div className="text-sm font-semibold">{item.title}</div>
+                    </a>
+                  ))}
                 </div>
               ) : (
                 <div className="rounded-lg border bg-card p-10 text-center text-sm text-muted-foreground">
-                  No recent news or NSE filings were found for these holdings.
+                  No recent news was returned for these holdings.
                 </div>
               )}
             </>

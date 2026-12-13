@@ -1,8 +1,6 @@
 import { NextResponse } from "next/server";
 import { fetchIndianEquityScreenerQuotes, fetchHistory } from "@/lib/yahoo-finance";
 import { cache } from "@/lib/cache";
-import { fetchNseApi } from "@/lib/nse";
-import { filterNifty100Quotes } from "@/lib/market-breadth";
 
 export const dynamic = "force-dynamic";
 
@@ -17,24 +15,13 @@ function computeEMA(values: number[], period: number): number[] {
 }
 
 async function computeMarketBreadth() {
-  const [allQuotes, indexData, niftyHist] = await Promise.all([
+  const [allQuotes, niftyHist] = await Promise.all([
     fetchIndianEquityScreenerQuotes(),
-    fetchNseApi<{ data?: { symbol?: string }[] }>(
-      "equity-stockIndices?index=NIFTY%20100",
-    ),
     fetchHistory("^NSEI", "1y", "1d"),
   ]);
-  const constituents = indexData.data
-    ?.map((item) => item.symbol)
-    .filter((symbol): symbol is string => typeof symbol === "string");
-  if (!constituents?.length) {
-    throw new Error("NSE returned no NIFTY 100 constituent symbols");
-  }
-  const quotes = filterNifty100Quotes(allQuotes, constituents).filter(
-    (quote) => quote.regularMarketChangePercent != null,
-  );
+  const quotes = allQuotes.filter((quote) => quote.regularMarketChangePercent != null);
   if (quotes.length === 0 || niftyHist.length === 0) {
-    throw new Error("Market breadth source returned no NIFTY 100 quote or index history data");
+    throw new Error("Market breadth source returned no quote or index history data");
   }
 
   // Advance / Decline
